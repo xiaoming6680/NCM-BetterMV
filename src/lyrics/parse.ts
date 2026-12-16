@@ -1,6 +1,7 @@
 // NetEase lyric JSON (/api/song/lyric/v1) → timed lines and words.
 // Word times come from yrc when NetEase has it; otherwise each line's words are spread over the line by syllable count.
 import type { LyricLine, LyricWord } from '../types.ts';
+import { markEffects } from './effects.ts';
 import { colorWords } from './colors.ts';
 import { mergeTyped } from './typed.ts';
 
@@ -28,7 +29,8 @@ const COMPANY = /(Co\.,? ?Ltd|Entertainment|Records|Publishing|有限公司|工�
 // time a line is checked, a lone one stays (NetEase has "Chorus]"). Only a line that is nothing but the label counts:
 // "Break my heart" is a lyric.
 const SECTION = /^[(（[【]?\s*(?:intro|verse|pre[-\s]?chorus|post[-\s]?chorus|chorus|hook|bridge|outro|refrain|interlude|drop|break|主歌|副歌|桥段|前奏|间奏|尾奏)(?:\s*\d+|\s+[ivx]+|\s*[一二三四五六七八九十]+)?\s*[:：]?\s*[)）\]】]?\s*[:：]?$/i;
-const isCredit = (text: string) => (CREDIT.test(text) && text.length < 200) || COMPANY.test(text) || NOTICE.test(text) || INSTRUMENTAL.test(text) || SECTION.test(text) || !/[\p{L}\p{N}]/u.test(text);
+const isCredit = (text: string) => (CREDIT.test(text) && text.length < 200) || COMPANY.test(text) || NOTICE.test(text) || INSTRUMENTAL.test(text)
+  || SECTION.test(text.replace(/^[*＊~～♪♫\s-]+|[*＊~～♪♫\s-]+$/gu, '')) || !/[\p{L}\p{N}]/u.test(text);
 
 const seconds = (m: string, s: string, f?: string) => Number(m) * 60 + Number(s) + (f ? Number(f.padEnd(3, '0')) / 1000 : 0);
 const key = (t: number) => Math.round(t * 100);
@@ -181,7 +183,13 @@ function fromYrc(doc: NeteaseLyric): LyricLine[] {
       const last = joined.length - 1;
       joined[last] = { ...joined[last], text: joined[last].text.replace(/[)）\]】]+$/, '') };
     }
-    lines.push({ start, end, text, words: joined.filter(w => w.text), timedWords: true, backing });
+    const sung = joined.filter(w => w.text);
+    const last = sung[sung.length - 1];
+    // Some providers stretch the line (or even its last syllable) all the way to the next verse.
+    // Keep normal held notes. End an unchanging final word before a long instrumental.
+    if (last) last.end = Math.min(last.end, last.start + 8);
+    const stop = last && last.end > start ? Math.min(Math.max(end, last.end), last.end + 0.25) : Math.min(end, start + 8);
+    lines.push({ start, end: stop, text, words: sung, timedWords: true, backing });
   }
   return lines;
 }
@@ -235,7 +243,7 @@ function fromLrc(doc: NeteaseLyric, trans: Map<number, string>, duration: number
     const blank = i + 1 < j ? entries[i + 1][0] : Infinity;
     // Slow songs spend well over 0.3 s a syllable; err long (the display bridges short gaps anyway).
     const needed = Math.max(2.5, tokenize(text).reduce((n, w) => n + syllables(w), 0) * 0.42);
-    const end = Math.min(nextSung, start + 12, blank >= start + needed ? blank : start + needed * 1.4);
+    const end = Math.min(nextSung, start + 12, start + needed * 1.4, blank >= start + needed ? blank : Infinity);
     lines.push({ start, end, text, words: spreadWords(text, start, end), timedWords: false, translation: nearest(trans, start), backing });
   }
   return lines;
@@ -280,6 +288,7 @@ export function parseNeteaseLyric(doc: NeteaseLyric, duration: number): LyricLin
   if (!timed.length) {
     const lines = mergeTyped(fromLrc(doc, trans, duration));
     colorWords(lines);
+    markEffects(lines);
     return lines;
   }
   // A yrc that runs late is brought back (before the translations are matched: a line not found in the lrc takes
@@ -288,5 +297,6 @@ export function parseNeteaseLyric(doc: NeteaseLyric, duration: number): LyricLin
   if (lag > 0) shiftLines(timed, -lag);
   translate(timed, doc, trans);
   colorWords(timed);
+  markEffects(timed);
   return timed;
 }

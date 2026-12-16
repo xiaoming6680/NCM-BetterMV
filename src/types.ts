@@ -69,6 +69,7 @@ export interface Analysis {
 }
 
 export interface LyricWord {
+  effect?: import('./lyrics/effects.ts').WordEffect;
   text: string;
   start: number;
   end: number;

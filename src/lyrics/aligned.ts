@@ -41,7 +41,7 @@ function believed(r: AlignedLine, syl: number[], stamp: number): Array<number | 
  * 0.3 s a syllable after the last; lines it fitted poorly keep the estimate. A line ends with its last word. Returns
  * how many lines changed.
  */
-export function applyAlignment(lines: LyricLine[], result: AlignResult): number {
+export function applyAlignment(lines: LyricLine[], result: AlignResult, accepted?: Set<number>): number {
   let changed = 0;
   lines.forEach((line, i) => {
     const r = result.lines[i];
@@ -81,6 +81,7 @@ export function applyAlignment(lines: LyricLine[], result: AlignResult): number 
     // (Not the estimate's end: from the stamp alone a line is given up to 0.6 s a syllable, and stayed up long after
     // the singer had stopped.)
     line.end = line.words[line.words.length - 1].end;
+    accepted?.add(i);
     changed++;
   });
   return changed;

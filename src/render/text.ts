@@ -10,9 +10,32 @@ export type Face = 'bold' | 'light' | 'serif' | 'serifLight'
 const SERIF_STACK = '"Noto Serif SC", "Source Han Serif SC", "Source Han Serif", "Songti SC", "SimSun", serif';
 const CJK_STACK = '"Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "DengXian", sans-serif';
 /** Display CJK: Smiley Sans (bundled, OFL; one weight), the system sans for what it lacks. */
-const SMILEY_STACK = '"BMV Smiley", ' + CJK_STACK;
+const SMILEY_STACK = '"BMV Smiley", "Smiley Sans", ' + CJK_STACK;
 /** Kai: LXGW WenKai Lite (bundled, OFL, cut to GB2312 and kana), the system Kai for what it lacks. */
-const KAI_STACK = '"BMV WenKai", "LXGW WenKai", "KaiTi", "STKaiti", "楷体", serif';
+const KAI_STACK = '"BMV WenKai", "LXGW WenKai Lite", "LXGW WenKai", "KaiTi", "STKaiti", "楷体", serif';
+export const LOCAL_FONTS = {
+  pingfang: ['PingFang SC', 'PingFang SC Regular', '苹方 常规', '苹方-简'],
+  song: ['SimSun', '宋体', 'Songti SC'],
+  source: ['Source Han Sans SC', 'Source Han Sans CN', '思源黑体 CN', '思源黑体'],
+};
+const stack = (names: string[]) => names.map(n => '"' + n + '"').join(', ') + ', ';
+export const PRESETS = {
+  pingfang: stack(LOCAL_FONTS.pingfang) + stack(LOCAL_FONTS.source) + CJK_STACK,
+  source: stack(LOCAL_FONTS.source) + CJK_STACK,
+  smiley: SMILEY_STACK,
+  wenkai: KAI_STACK,
+  song: stack(LOCAL_FONTS.song) + SERIF_STACK,
+  huangyou: '"BMV HuangYou", "ZCOOL QingKe HuangYou", ' + CJK_STACK,
+  mashan: '"BMV MaShan", "Ma Shan Zheng", ' + KAI_STACK,
+  kuaile: '"BMV KuaiLe", "ZCOOL KuaiLe", ' + CJK_STACK,
+};
+export type FontPreset = 'scene' | keyof typeof PRESETS;
+export function fontPreset(id: unknown): FontPreset {
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(PRESETS, id) ? id as FontPreset : 'scene';
+}
+// One player per page. The OBS page receives the same choice in its plan.
+let lyricFace: FontPreset = 'scene';
+export function setLyricFont(id: FontPreset): void { lyricFace = fontPreset(id); }
 /**
  * The lyric voices' faces set Latin and CJK each in its own font, drawn run by run (one font string
  * would make the browser fake a bold for a face that has one weight): the Latin family, then the CJK stack and its
@@ -46,13 +69,24 @@ const isCjkChar = (ch: string) => /[　-ヿ㐀-鿿가-힯豈-﫿＀-￯]/.test(c
 export const hasCjk = (s: string) => /[぀-ヿ㐀-鿿豈-﫿가-힯]/.test(s);
 
 /** Faces already in the page: loading again after a failure reads only what is missing. */
+export const BUNDLED = {
+  smiley: { family: 'BMV Smiley', local: 'Smiley Sans', file: 'SmileySans-Oblique.woff2' },
+  wenkai: { family: 'BMV WenKai', local: 'LXGW WenKai Lite', file: 'LXGWWenKaiLite-GB.woff2' },
+  huangyou: { family: 'BMV HuangYou', local: 'ZCOOL QingKe HuangYou', file: 'ZCOOLQingKeHuangYou-Regular.woff2' },
+  mashan: { family: 'BMV MaShan', local: 'Ma Shan Zheng', file: 'MaShanZheng-Regular.woff2' },
+  kuaile: { family: 'BMV KuaiLe', local: 'ZCOOL KuaiLe', file: 'ZCOOLKuaiLe-Regular.woff2' },
+};
 const facesAdded = new Set<string>();
+const loadingFaces = new Map<string, Promise<void>>();
+export function bundledReady(id: Exclude<FontPreset, keyof typeof LOCAL_FONTS | 'scene'>): boolean {
+  return facesAdded.has(BUNDLED[id].family);
+}
 
 /**
- * Loads the bundled Latin faces, from a URL base (dev) or a file reader (the plugin, which can't use URLs). A face that
+ * Loads the scene fonts and the selected preset (all presets for the font picker), from a URL base (dev) or a file reader (the plugin, which can't use URLs). A face that
  * can't be read leaves the others in place; the first failure is thrown once the rest are done.
  */
-export async function loadFonts(source: string | ((file: string) => Promise<ArrayBuffer>)): Promise<void> {
+export async function loadFonts(source: string | ((file: string) => Promise<ArrayBuffer>), selected?: FontPreset): Promise<void> {
   const faces: Array<[string, string]> = [
     ['BMV Archivo Bold', 'Archivo-w1000-700.ttf'],
     ['BMV Archivo Light', 'Archivo-w1000-300.ttf'],
@@ -63,14 +97,21 @@ export async function loadFonts(source: string | ((file: string) => Promise<Arra
     ['BMV Cormorant', 'CormorantGaramond-600.ttf'],
     ['BMV Cormorant Italic', 'CormorantGaramond-Italic-600.ttf'],
     ['BMV Cormorant Light', 'CormorantGaramond-400.ttf'],
-    ['BMV Smiley', 'SmileySans-Oblique.woff2'],
-    ['BMV WenKai', 'LXGWWenKaiLite-GB.woff2'],
+    ...Object.entries(BUNDLED).filter(([key]) => selected === undefined || key === selected || key === 'smiley' || key === 'wenkai')
+      .map(([, { family, file }]): [string, string] => [family, file]),
   ];
   const results = await Promise.allSettled(faces.filter(([family]) => !facesAdded.has(family)).map(async ([family, file]) => {
-    const face = new FontFace(family, typeof source === 'string' ? `url(${source}${file})` : await source(file));
-    await face.load();
-    document.fonts.add(face);
-    facesAdded.add(family);
+    const pending = loadingFaces.get(family);
+    if (pending) return pending;
+    const load = async () => {
+      const face = new FontFace(family, typeof source === 'string' ? `url(${source}${file})` : await source(file));
+      await face.load();
+      document.fonts.add(face);
+      facesAdded.add(family);
+    };
+    const promise = load();
+    loadingFaces.set(family, promise);
+    try { await promise; } finally { loadingFaces.delete(family); }
   }));
   // Make sure the CJK system fonts are resolved before the first texture is drawn.
   await document.fonts.load(`700 64px ${CJK_STACK}`, '澄净');
@@ -106,15 +147,20 @@ export const VERTICAL_STEP = 1.16;
  * A texture of `text` at `px` pixels per em with a soft halo baked in (see Halo). `vertical` stacks the characters
  * top to bottom, one per VERTICAL_STEP cell (for CJK set in columns).
  */
-export function textTexture(text: string, face: Face, px = 160, halo: Halo = 'dark', vertical = false): TextTexture {
+export function lyricTexture(text: string, face: Face, px = 160, halo: Halo = 'dark', vertical = false): TextTexture {
+  return textTexture(text, face, px, halo, vertical, lyricFace);
+}
+
+export function textTexture(text: string, face: Face, px = 160, halo: Halo = 'dark', vertical = false, preset: FontPreset = 'scene'): TextTexture {
   // The condensed voice is set in capitals wherever it is used (CJK is unchanged by it).
   if (face === 'condensed' || face === 'condensedBlack') text = text.toUpperCase();
-  const key = face + '|' + px + '|' + halo + '|' + (vertical ? 'v|' : '') + text;
+  const key = preset + '|' + face + '|' + px + '|' + halo + '|' + (vertical ? 'v|' : '') + text;
   const hit = cache.get(key);
   if (hit) return hit;
   const cjk = hasCjk(text);
-  const pair = PAIRED[face];
-  const font = isSerif(face) ? `${CJK_WEIGHT[face]} ${px}px ${SERIF_STACK}`
+  const pair = preset === 'scene' ? PAIRED[face] : undefined;
+  const font = preset !== 'scene' ? `${preset === 'pingfang' ? Math.min(600, CJK_WEIGHT[face]) : 400} ${px}px ${PRESETS[preset]}`
+    : isSerif(face) ? `${CJK_WEIGHT[face]} ${px}px ${SERIF_STACK}`
     : cjk && !pair ? `${CJK_WEIGHT[face]} ${px}px ${CJK_STACK}` : `${px}px ${LATIN[face]}, ${pair?.cjk ?? CJK_STACK}`;
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d')!;
@@ -187,8 +233,12 @@ export function textTexture(text: string, face: Face, px = 160, halo: Halo = 'da
  * A plane showing `text` with an em height of `height` world units. Pivot at the left edge of the text
  * (or its centre), vertically at the middle of the line. userData.width is the advance width for layout.
  */
-export function textMesh(text: string, face: Face, height: number, opts: { center?: boolean; px?: number; halo?: Halo; vertical?: boolean } = {}): THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> {
-  const tex = textTexture(text, face, opts.px ?? 160, opts.halo ?? 'dark', opts.vertical);
+export function lyricMesh(text: string, face: Face, height: number, opts?: Parameters<typeof textMesh>[3]) {
+  return textMesh(text, face, height, opts, lyricFace);
+}
+
+export function textMesh(text: string, face: Face, height: number, opts: { center?: boolean; px?: number; halo?: Halo; vertical?: boolean } = {}, preset: FontPreset = 'scene'): THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial> {
+  const tex = textTexture(text, face, opts.px ?? 160, opts.halo ?? 'dark', opts.vertical, preset);
   const unit = height / tex.px;
   const advance = tex.advance * unit;
   const geometry = new THREE.PlaneGeometry(tex.boxW * unit, tex.boxH * unit);
