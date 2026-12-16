@@ -16,7 +16,7 @@ bun run plugin   # 装进 BetterNCM 的 plugins_dev，重启网易云生效
 
 包内容：`manifest.json`、`bettermv.js`、`preview.webp`（商店动态缩略图，由 `python tools/store-preview.py` 从 `docs/images/hero.webp` 生成）、`LICENSE`、`fonts/`（含 `OFL.txt`）、`previews/*.webp`（场景与画风示意图）、`obs/`（`index.html`、`obs.js`、`bettermv-obs.exe`）。
 
-`bun run plugin` 装的开发构建版本号带 `dev-` 前缀（形如 `dev-1.x.x`）：装进去的 `manifest.json`、设置页和面板都这样显示；比较更新时忽略前缀，开发版不会被提示更新到同号的发布版。`bun run pack` 打的发布包不带前缀。
+`bun run plugin` 的开发包使用 SemVer 构建信息（如 `1.1.0+dev`），与同号正式版比较相等。`bun run pack` 输出正式版（如 `1.1.0`）。Vite 同时生成脚本和 `dist/plugin/manifest.json`，安装和打包均使用该清单。不要把 `dev-` 放到版本号开头，PluginMarket 校验任意一个插件失败都会导致整个市场无法加载。
 
 `plugins` 里有 BetterMV 的发布包时，`plugins_dev` 里的开发构建不会加载（见 [CLIENT.md](CLIENT.md)“插件包的解压与更新”）。
 

@@ -5,10 +5,12 @@
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $projectRoot
+$previousDevBuild = $env:BMV_DEV_BUILD
 try {
+    $env:BMV_DEV_BUILD = '0'
     bunx vite build --config vite.plugin.config.ts
     if ($LASTEXITCODE -ne 0) { throw '打包失败' }
-} finally { Pop-Location }
+} finally { $env:BMV_DEV_BUILD = $previousDevBuild; Pop-Location }
 & (Join-Path $PSScriptRoot 'build-obs.ps1')
 & (Join-Path $PSScriptRoot 'build-encode.ps1')
 Add-Type -AssemblyName System.IO.Compression
@@ -18,7 +20,7 @@ if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Force }
 $zip = [System.IO.Compression.ZipFile]::Open($out, [System.IO.Compression.ZipArchiveMode]::Create)
 try {
     $entries = @(
-        @{ From = (Join-Path $projectRoot 'plugin\manifest.json'); Name = 'manifest.json' },
+        @{ From = (Join-Path $projectRoot 'dist\plugin\manifest.json'); Name = 'manifest.json' },
         @{ From = (Join-Path $projectRoot 'dist\plugin\bettermv.js'); Name = 'bettermv.js' },
         @{ From = (Join-Path $projectRoot 'plugin\preview.webp'); Name = 'preview.webp' },
         @{ From = (Join-Path $projectRoot 'LICENSE'); Name = 'LICENSE' },

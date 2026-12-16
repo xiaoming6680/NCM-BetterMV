@@ -1,5 +1,5 @@
 ﻿# Builds the plugin and installs it into BetterNCM's dev plugin folder. Restart NetEase Cloud Music afterwards.
-# A development build: its version is dev-<version> (the manifest copied there and what the plugin shows).
+# Vite emits the same <version>+dev for PluginMarket and the plugin itself.
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $projectRoot
@@ -20,8 +20,7 @@ Copy-Item -LiteralPath (Join-Path $projectRoot 'plugin\obs\index.html') -Destina
 Copy-Item -LiteralPath (Join-Path $projectRoot 'dist\obs\obs.js') -Destination (Join-Path $target 'obs') -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'dist\obs\bettermv-obs.exe') -Destination (Join-Path $target 'obs') -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'dist\export\bettermv-encode.exe') -Destination (Join-Path $target 'export') -Force
-$manifest = [System.IO.File]::ReadAllText((Join-Path $projectRoot 'plugin\manifest.json')) -replace '"version":\s*"([^"]+)"', '"version": "dev-$1"'
-[System.IO.File]::WriteAllText((Join-Path $target 'manifest.json'), $manifest, (New-Object System.Text.UTF8Encoding $false))
+Copy-Item -LiteralPath (Join-Path $projectRoot 'dist\plugin\manifest.json') -Destination $target -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'dist\plugin\bettermv.js') -Destination $target -Force
 Copy-Item -LiteralPath (Join-Path $projectRoot 'plugin\preview.webp') -Destination $target -Force
 Copy-Item -Path (Join-Path $projectRoot 'public\fonts\*.ttf') -Destination (Join-Path $target 'fonts') -Force
