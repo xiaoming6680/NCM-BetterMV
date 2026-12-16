@@ -1,42 +1,34 @@
 import type { Music } from './music.ts';
 
-/** The director's visual clock: large continuous motion may take two or four musical beats per visual step. */
+/** Continuous camera travel in musical beats. A half-time analysis (including
+ * old OBS snapshots) counts two steps per stored interval exactly once. */
 export class VisualRhythm {
-  private readonly positions: Float64Array;
-  private readonly steps: Float64Array;
-
+  readonly scale: number;
   constructor(private readonly music: Music) {
-    const b = music.beats, n = b.length;
-    this.positions = new Float64Array(Math.max(1, n));
-    this.steps = new Float64Array(Math.max(1, n)).fill(1);
-    // Choose once per musical bar, so one jittery interval cannot make the pace oscillate.
-    for (let i = 0; i < n;) {
-      let j = i + 1;
-      while (j < n && music.a.beatInBar[j] !== 0) j++;
-      const intervals = [];
-      for (let k = i; k < Math.min(j, n - 1); k++) intervals.push(b[k + 1] - b[k]);
-      intervals.sort((a, c) => a - c);
-      const period = intervals.length ? intervals[intervals.length >> 1] : (i > 0 ? b[i] - b[i - 1] : 60 / (music.a.bpm || 120));
-      let divisor = 1;
-      while (60 / Math.max(0.02, period) / divisor > 160) divisor *= 2;
-      for (let k = i; k < j; k++) this.steps[k] = 1 / divisor;
-      i = j;
-    }
-    for (let i = 1; i < n; i++) this.positions[i] = this.positions[i - 1] + this.steps[i - 1];
+    const { bpm, namedBpm } = music.a;
+    this.scale = bpm > 0 && namedBpm && namedBpm > 0 ? namedBpm / bpm : 1;
   }
 
-  /** Integrated visual position: changing tempo never teleports the camera, and seeking is deterministic. */
   position(t: number): number {
-    const pos = this.music.beatPos(t), last = this.positions.length - 1;
-    const i = Math.max(0, Math.min(last, Math.floor(pos)));
-    return this.positions[i] + (pos - i) * this.steps[i];
+    const pos = this.music.beatPos(t), i = Math.floor(pos), b = this.music.beats;
+    if (i < 0 || i + 1 >= b.length) return pos * this.scale;
+    // Monotone cubic interpolation: hit every beat exactly, but match velocity
+    // on either side. A single long/short interval no longer jerks the camera.
+    const d = b[i + 1] - b[i], u = pos - i;
+    const left = i > 0 ? 2 * d / (b[i + 1] - b[i - 1]) : 1;
+    const right = i + 2 < b.length ? 2 * d / (b[i + 2] - b[i]) : 1;
+    return (pos + u * (1 - u) * ((1 - u) * (left - 1) - u * (right - 1))) * this.scale;
   }
 
-  bpm(t: number): number {
-    const info = this.music.at(t), i = Math.max(0, Math.min(this.steps.length - 1, Math.floor(info.pos)));
-    return info.bpm * this.steps[i];
+  /** Integrated time for paths authored at 120 BPM, independent of frame rate. */
+  seconds(t: number): number { return this.position(t) * .5; }
+
+  /** Progress of a camera move in beats, including tempo changes within it. */
+  progress(t: number, start: number, end: number): number {
+    const from = this.position(start), span = this.position(end) - from;
+    return span > 0 ? Math.min(1, Math.max(0, (this.position(t) - from) / span)) : 0;
   }
 
-  /** Transition speed is a visual choice, independent of the accuracy/density of the musical beat list. */
-  beatDuration(t: number): number { return 60 / Math.max(40, this.bpm(t)); }
+  bpm(t: number): number { return this.music.at(t).bpm * this.scale; }
+  beatDuration(t: number): number { return 60 / this.bpm(t); }
 }

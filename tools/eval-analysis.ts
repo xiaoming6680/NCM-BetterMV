@@ -18,8 +18,10 @@ const FFMPEG = process.env.FFMPEG || 'E:/ffmpeg-master-latest-win64-gpl-shared/b
 const NCM_DEV = process.env.NCM_DEV || 'http://localhost:5190';
 const SR = 22050;
 const TOL = 0.07;
-// (The Clarity MV project moved and was renamed.)
-const CLARITY_TRUTH = 'D:/!XM的项目/视频项目/Clarity_游戏是你的解药吗？/data/audio.json';
+// The original project may have moved into the video archive.
+const videoProjects = join(import.meta.dir, '../../../视频项目');
+const CLARITY_TRUTH = [videoProjects, join(videoProjects, '!归档')]
+  .map(dir => join(dir, 'Clarity_游戏是你的解药吗？/data/audio.json')).find(file => existsSync(file));
 
 interface Song {
   id: string;

@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { onePace, steadyGrid, usableBeatThis, type BeatThisInput } from '../src/analysis/beatthis.ts';
 import { analyze, localTempo } from '../src/analysis/index.ts';
 import { modelDrums, mergeSnares } from '../src/analysis/drums.ts';
+import { recoverBackbeat } from '../src/analysis/drums.ts';
+import { calibratedTempo } from '../src/analysis/octave.ts';
 import { Music } from '../src/director/music.ts';
 import { cutTimes } from '../src/director/director.ts';
 import { PULSE } from '../src/style/style.ts';
@@ -109,7 +111,8 @@ test('musical time is invertible; visual time stays continuous through tempo and
   assert.equal(music.at(4).meter, 7);
   assert.equal(music.at(4).inBar, 0);
   assert.equal(music.at(4).bpm, 240);
-  assert.equal(music.visual.bpm(4), 120);
+  assert.equal(music.visual.bpm(4), 240);
+  near(music.visual.position(5) - music.visual.position(4), 4);
   near(music.visual.position(4 + 1e-7), music.visual.position(4 - 1e-7), 1e-5);
   const later = music.visual.position(9);
   music.visual.position(2); // seek backwards and replay
@@ -135,4 +138,20 @@ test('model drums do not depend on the beat grid', () => {
   const fast = analyze(new Float32Array(22050 * 4), 22050, { beatThis: { ...prediction(grid(15, 0.25, 0.13)), drums } });
   assert.deepEqual(slow.hits.kick, fast.hits.kick);
   assert.deepEqual(slow.hits.kick, drums!.kick);
+});
+
+test('backbeat rescue requires four real strong onsets, does not invent or double a snare', () => {
+  const hits: Analysis['hits']['snare'] = [[1,.85],[1.7,.7],[2.4,.8],[3.1,.7],[4.6,.8]];
+  assert.deepEqual(recoverBackbeat([], hits.slice(0,3)), []);
+  assert.deepEqual(recoverBackbeat([[1,.85]], hits), hits.slice(0,4));
+  hits[1][1] = .2;
+  assert.deepEqual(recoverBackbeat([], hits), []);
+});
+
+test('octave calibration leaves an unsupported estimate and an already fast grid alone', () => {
+  const a = fixture(Array.from({ length: 16 }, (_, i) => i * .7));
+  a.bpm = 86; a.namedBpm = 172;
+  assert.equal(calibratedTempo(a, prediction([])), 172);
+  a.bpm = 170; a.namedBpm = 170;
+  assert.equal(calibratedTempo(a, prediction(a.beats)), 170);
 });

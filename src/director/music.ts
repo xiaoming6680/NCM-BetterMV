@@ -1,6 +1,7 @@
 // Musical time for the renderer: beat/bar position at any song time, envelopes and decaying hit pulses.
 // Everything is a pure function of t, so seeking and frame drops never desync the picture.
 import type { Analysis, Envelopes, Hit, Section } from '../types.ts';
+import { springTap } from './spring.ts';
 import { VisualRhythm } from './rhythm.ts';
 
 /** Index of the last element ≤ t, or −1. */
@@ -39,7 +40,7 @@ export class Music {
   readonly beats: Float64Array;
   readonly downbeats: Float64Array;
   readonly meter: number;
-  /** Director-owned density controls. These never change the analysis, drum events or musical positions. */
+  /** Continuous camera motion at the song's local tempo. */
   readonly visual: VisualRhythm;
   private hitTimes = new Map<HitKind, Float64Array>();
 
@@ -187,6 +188,16 @@ export class Music {
       return hit[1] * x * x * (3 - 2 * x);
     };
     return i > 0 ? Math.max(at(i), at(i - 1)) : at(i);
+  }
+
+  /** Spring-driven geometry. Keep the actual light and FFT attack on the transient. */
+  recoil(kind: HitKind, t: number, duration = .28): number {
+    const times = this.hitTimes.get(kind);
+    if (!times) return 0;
+    let sum = 0;
+    for (let i = lastIndex(times, t); i >= 0 && t - times[i] < 2.23 * duration; i--)
+      sum += this.a.hits[kind][i][1] * springTap(t - times[i], duration);
+    return Math.tanh(1.65 * sum);
   }
 
   /** Hits of a kind inside [t0, t1). */

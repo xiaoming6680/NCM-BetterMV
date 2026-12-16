@@ -21,6 +21,20 @@ export function mergeSnares(model: Hit[], acoustic: Hit[]): Hit[] {
   return out.sort((a, b) => a[0] - b[0]);
 }
 
+/** Bright snares sometimes fail the spectral veto together. Reinstate only actual model attacks
+ * corroborated by at least four strong, equally spaced hits. Never manufacture missing hits. */
+export function recoverBackbeat(filtered: Hit[], model: Hit[]): Hit[] {
+  const strong = model.filter(h => h[1] >= .5);
+  const keep = new Set<Hit>();
+  for (let i = 3; i < strong.length; i++) {
+    const d = (strong[i][0] - strong[i - 3][0]) / 3;
+    if (d < .36 || d > 1.25) continue;
+    if ([1, 2].some(j => Math.abs(strong[i][0] - strong[i - j][0] - d * j) > .036)) continue;
+    for (let j = i - 3; j <= i; j++) keep.add(strong[j]);
+  }
+  return keep.size ? mergeSnares(filtered, [...keep]) : filtered;
+}
+
 /** Validate a worker/cache result before using it. A valid empty transcription is meaningful (a drumless song). */
 export function modelDrums(input: DrumInput | undefined, duration: number): DrumInput | null {
   if (!input || !['kick', 'snare', 'hat'].every(k => Array.isArray(input[k as keyof DrumInput]))) return null;

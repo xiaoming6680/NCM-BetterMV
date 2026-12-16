@@ -3,9 +3,10 @@
 // name of dev/eval-pcm/analysis/<key>.f32). Undefined when the song has none (run eval_beats.py first).
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { BeatThisInput } from '../src/analysis/beatthis.ts';
 
-const DIR = join(import.meta.dir, '..', 'dev/eval-pcm/beats');
+const DIR = fileURLToPath(new URL('../dev/eval-pcm/beats/', import.meta.url));
 
 export function evalBeats(key: string): BeatThisInput | undefined {
   const f = join(DIR, `${key}.json`);

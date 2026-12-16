@@ -82,10 +82,26 @@ export function detectMeter(f: BeatFeatures, beats: number[], lyrics?: LyricLine
   return { meter, beatInBar: path, evidence: down };
 }
 
-/** Best position-in-bar sequence: q → q+1 (mod M) is free, any other move costs PHASE_JUMP. */
-function viterbiBars(down: Float32Array, back: Float32Array, M: number): { path: number[]; score: number } {
+/** Peak probabilities are already calibrated across time. Centering them avoids
+ * amplifying tiny fluctuations in quiet passages with a per-song z-score. */
+export function musicalMeter(prob: Float32Array, fallback: () => Pick<MeterResult, 'meter' | 'beatInBar'>) {
+  let strong = 0;
+  for (const v of prob) if (v >= .5) strong++;
+  if (strong < Math.max(3, prob.length / 12)) return fallback();
+  const down = prob.map(v => v - .4);
+  // A few ambiguous bars in a fill should not shift the rest of the phrase.
+  const four = viterbiBars(down, null, 4, 1.75);
+  const three = viterbiBars(down, null, 3, 1.75);
+  return three.score > four.score + 1
+    ? { meter: 3, beatInBar: three.path }
+    : { meter: 4, beatInBar: four.path };
+}
+
+/** Best position-in-bar sequence: q → q+1 (mod M) is free, any other move costs jump. */
+function viterbiBars(down: Float32Array, back: Float32Array | null, M: number, jump = PHASE_JUMP): { path: number[]; score: number } {
   const n = down.length;
   const emit = (i: number, q: number) => {
+    if (!back) return q === 0 ? down[i] : 0;
     if (q === 0) return down[i] - 0.3 * back[i];
     // Backbeats: 2 and 4 in 4/4, 2 and 3 in 3/4.
     const isBack = M === 4 ? q === 1 || q === 3 : true;
@@ -100,7 +116,7 @@ function viterbiBars(down: Float32Array, back: Float32Array, M: number): { path:
     for (let q = 0; q < M; q++) {
       const prev = (q + M - 1) % M;
       let b = score[prev], arg = prev;
-      if (gBest - PHASE_JUMP > b) { b = gBest - PHASE_JUMP; arg = gArg; }
+      if (gBest - jump > b) { b = gBest - jump; arg = gArg; }
       next[q] = b + emit(i, q);
       bp[i * M + q] = arg;
     }

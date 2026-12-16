@@ -6,8 +6,8 @@
 //   - between two steady stretches: a double-time grid where Beat This! finds beats far faster than either side, else
 //     the plugin's own beats (tracked with Beat This!'s beat probability added to its novelty) where they continue
 //     both stretches, else a tempo ramp, or a switch of level where the beat probability is highest;
-//   - then one pace per song (onePace): double-time stretches back to the song's pace, fast songs on half their tempo.
-// The bars come from the plugin's own bar finder (meter.ts), with Beat This!'s downbeat probability as evidence.
+//   - then one pace per song (onePace) for section features and tempo calibration only.
+// beatPath.ts resolves the final musical pulse, and meter.ts places the downbeats on it.
 
 import type { Hit } from '../types.ts';
 
@@ -29,8 +29,8 @@ export interface BeatThisInput {
 }
 
 const TOL = 0.15, MIN_BEATS = 8, MIN_SEC = 2;
-/** Beat This!'s beats sit this much after the attacks (Clarity, against the hand-made truth). */
-const LATENCY = 0.012;
+/** Original calibration of the grid used for sections and octave features (Clarity). */
+export const GUIDE_LEAD = 0.012;
 
 const median = (a: ArrayLike<number>): number => {
   const s = Array.from(a).sort((p, q) => p - q), n = s.length;
@@ -206,13 +206,12 @@ export function tidyBeats(bt: BeatThisInput, merged: number[]): number[] | null 
   // In time order; a beat within 50 ms of the one before it goes.
   const sorted = beats.slice().sort((p, q) => p - q);
   const out = sorted.filter((t, k) => k === 0 || t - sorted[k - 1] > 0.05);
-  const r4 = (t: number) => Math.round((t - LATENCY) * 10000) / 10000;
+  const r4 = (t: number) => Math.round((t - GUIDE_LEAD) * 10000) / 10000;
   return out.map(r4);
 }
 
 /**
- * One pace per song (cut lengths, bars and cruise speeds were tuned on the plugin's own grid, which followed drum & bass
- * and rhythm-game songs at half their tempo): the pace is the song's main tempo `main`, or half of it from 160 BPM up,
+ * One pace per song for the reference grid: the song's main tempo `main`, or half of it from 160 BPM up,
  * and the stretches at about twice the pace (1.7× or more, not a 3∶2 change: all of such a fast song, a 256 passage
  * in a 128 song) keep every other beat, the half on which Beat This! puts more downbeat probability. Tempo ramps and
  * slower stretches stay as they are; the beats keep Beat This!'s phase.

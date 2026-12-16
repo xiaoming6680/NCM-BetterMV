@@ -8,14 +8,16 @@
 import type { Analysis, Envelopes, LyricLine } from '../types.ts';
 import { computeSpectra, FPS } from './spectrum.ts';
 import { computeOnsets } from './onset.ts';
+import { calibratedTempo } from './octave.ts';
 import { namedTempo, pathTempo, tempoFactor, tempogram, tempoPath } from './tempo.ts';
 import { trackBeats, regularizeBeats, lockConstantTempo, cleanBeats } from './beats.ts';
-import { beatThisTempo, downbeatEvidence, onePace, steadyGrid, tidyBeats, usableBeatThis, type BeatThisInput } from './beatthis.ts';
+import { beatThisTempo, downbeatEvidence, GUIDE_LEAD, onePace, steadyGrid, tidyBeats, usableBeatThis, type BeatThisInput } from './beatthis.ts';
+import { musicalBeats } from './beatPath.ts';
 import { beatFeatures } from './features.ts';
-import { detectMeter } from './meter.ts';
+import { detectMeter, musicalMeter } from './meter.ts';
 import { findSections, makeBars } from './sections.ts';
 import { detectHits } from './hits.ts';
-import { modelDrums, snareEvidence, mergeSnares } from './drums.ts';
+import { modelDrums, snareEvidence, mergeSnares, recoverBackbeat } from './drums.ts';
 import { Slicer, attackRelease, movingAverage, normalizeQuantile, quantile, std } from './util.ts';
 
 export const ANALYSIS_VERSION = 1;
@@ -23,6 +25,8 @@ export const ANALYSIS_VERSION = 1;
 export const BEAT_LATENCY = 0.009;
 
 export interface AnalyzeOptions {
+  /** Offline dataset extraction before octave classification and backbeat recovery. */
+  baselineRhythm?: boolean;
   lyrics?: LyricLine[];
   sliceMs?: number /* default 8 */;
   /**
@@ -44,12 +48,12 @@ export interface AnalyzeOptions {
   chorusHint?: [number, number];
   /**
    * Beat This!'s beats and probabilities from the aligner pack (src/analysis/beatthis.ts): its probability is added to
-   * the novelty, its tempo picks the octave instead of `bpmHint`, and the beats and bars are its own, tidied.
+   * the novelty and its tempo guides the analysis. beatPath.ts resolves the final beats before bar tracking.
    */
   beatThis?: BeatThisInput;
   /**
-   * With beatThis: 'half' (default) keeps one pace per song, fast songs on half their tempo as the plugin's own grid
-   * had them (onePace); 'full' keeps every beat Beat This! found, double-time passages included.
+   * Default: adaptive decoding. For comparisons, 'half' returns the original onePace
+   * grid and 'full' returns the old tidy grid before folding fast passages.
    */
   beatLevel?: 'half' | 'full';
 }
@@ -113,7 +117,7 @@ export function* analyzeSteps(samples: Float32Array, sampleRate: number, opts: A
   const smooth = cleanBeats(regularizeBeats(locked.beats, locked.regions), duration);
   let beats = cleanBeats(fitToAudible(smooth, levelDb, fps, duration), duration);
   if (beats.length < 8 || quantile(levelDb, 0.95) < -90) beats = fallbackGrid(duration);
-  // With Beat This!: its beats, tidied, the stretches it lost filled from these, on one pace.
+  // Use one pace for section features and tempo calibration, before restoring the local pulse.
   const tidy = bt ? tidyBeats(bt, beats) : null;
   let heard = 0;
   if (tidy && bt) {
@@ -121,14 +125,12 @@ export function* analyzeSteps(samples: Float32Array, sampleRate: number, opts: A
     const t = cleanBeats(steadyGrid(opts.beatLevel === 'full' ? tidy : onePace(tidy, bt.downProb, bt.fps, heard)), duration);
     if (t.length >= 8) beats = t;
   }
-  const tempoPerBeat = localTempo(beats);
   yield* pause(0.89);
 
   const feats = beatFeatures(spec, ons, beats);
   yield* pause(0.9);
   const bars = detectMeter(feats, beats, lyrics, tidy && bt ? downbeatEvidence(bt, beats) : undefined);
-  const beatInBar = bars.beatInBar;
-  const downbeats = beats.filter((_, i) => beatInBar[i] === 0);
+  let { beatInBar, meter } = bars;
   yield* pause(0.91);
   const rmsLin = sqrtArr(spec.power);
   const hits = yield* detectHits(ons, fps, levelDb, rmsLin, beats, slicer, 0.91, 0.95);
@@ -156,24 +158,54 @@ export function* analyzeSteps(samples: Float32Array, sampleRate: number, opts: A
   const highEnv = follow(sqrtArr(spec.high));
   yield* pause(0.99);
   const env: Envelopes = { fps, rms: rmsEnv, low: lowEnv, mid: midEnv, high: highEnv, onset: normalizeQuantile(ons.flux) };
-  const bpm = dominantTempo(beats);
+  let bpm = dominantTempo(beats);
   let named = namedTempo(bpm, beats, beatInBar, bars.meter, hits.kick, hits.snare, levelDb, fps);
   // Beat This! may hold a half-time pulse the song is cited at twice (a 200 BPM rhythm-game song tracked at 100): with
   // its beats the wiki BPM no longer picks the grid's octave, so it says here when the shown tempo is twice the grid's.
   if (tidy && opts.bpmHint && Math.abs(Math.log(opts.bpmHint / (2 * named))) <= Math.log(1.09)) named *= 2;
   // Paced on half the tempo: shown at the tempo Beat This! heard (the one these songs are cited at).
   if (tidy && heard >= 160 && Math.abs(Math.log(heard / (2 * bpm))) < Math.log(1.06) && named < 1.5 * bpm) named = 2 * bpm;
+  // Keep explicit, compatible hints and rhythm-game metadata authoritative.
+  if (!opts.baselineRhythm && bt && tidy && !opts.bpmHint && !opts.genres?.some(g => g.includes('节奏游戏'))) {
+    named = calibratedTempo({ bpm, namedBpm: named, beats, hits, duration }, bt);
+  }
   // Rhythm-game music (the wiki's 曲风 二次元-节奏游戏音乐) is cited at its chart's tempo, nearly always 150 BPM or more:
   // shown under 125 on one steady tempo, it was followed at half (Retribution ~ Cycle of Redemption ~ on 112.5, its
   // chart 225; Aegleseeker 117, chart 234). A song that changes tempo is left alone (Distorted Fate, 100 then 150).
   if (named < 125 && opts.genres?.some(g => g.includes('节奏游戏')) && steadyShare(beats, bpm) >= 0.8) named *= 2;
+  if (drums && !opts.baselineRhythm) hits.snare = recoverBackbeat(hits.snare, drums.snare);
+  // Sections, acoustic hits and the trained tempo classifier use the same pace
+  // as before. Restore musical time only after those features have been read.
+  if (bt && tidy && !opts.beatLevel && !opts.baselineRhythm && beats.length >= 8) {
+    const hintDouble = (!!opts.bpmHint && Math.abs(opts.bpmHint / (2 * bpm) - 1) < .04)
+      || !!opts.genres?.some(g => g.includes('节奏游戏'));
+    const guideCount = beats.length;
+    const musical = musicalBeats(bt, beats.map(t => t + GUIDE_LEAD), tidy, duration, named > 1.5 * bpm, hintDouble, drums);
+    if (musical.length >= 8) {
+      beats = musical;
+      yield* pause(.99);
+      const prob = downbeatEvidence(bt, beats);
+      ({ meter, beatInBar } = musicalMeter(prob, () => detectMeter(beatFeatures(spec, ons, beats), beats, lyrics, prob)));
+      const tracked = dominantTempo(beats);
+      // A mode of quantized intervals can follow a short fill. Keep the
+      // fitted guide's precision unless the new tempo has sustained support.
+      const weakMode = steadyShare(beats, tracked) < .35;
+      const faster = weakMode ? beats.length > guideCount * 1.5 : tracked > bpm * 1.5;
+      const level = faster ? 2 * bpm : bpm;
+      bpm = weakMode || Math.abs(tracked / level - 1) < .05 ? level : tracked;
+      const allowDouble = meter === 4 || hintDouble || Math.abs(heard / (2 * bpm) - 1) < .06;
+      named = allowDouble && Math.abs(named / (2 * bpm) - 1) < .05 ? 2 * bpm : bpm;
+    }
+  }
+  const downbeats = beats.filter((_, i) => beatInBar[i] === 0);
+  const tempoPerBeat = localTempo(beats);
   yield 1;
   return {
     version: ANALYSIS_VERSION,
     duration,
     bpm,
     namedBpm: Math.round(named * 1000) / 1000,
-    meter: bars.meter,
+    meter,
     drumSource: drums ? 'hybrid' : 'spectral',
     beats: beats.map(round4),
     beatInBar,
