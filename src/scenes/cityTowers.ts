@@ -32,22 +32,34 @@ function vpointJS(cx: number, cy: number): [number, number] {
   const S = LAYOUT.S;
   return [(cx + 0.12 + 0.76 * hfJS(cx, cy, 11)) * S, (cy + 0.12 + 0.76 * hfJS(cx, cy, 12)) * S];
 }
-function voronoiJS(qx: number, qz: number) {
-  const S = LAYOUT.S, bx = Math.floor(qx / S), by = Math.floor(qz / S);
-  let d1 = Infinity, m1: [number, number] = [0, 0], c1: [number, number] = [0, 0];
-  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
-    const m = vpointJS(bx + i, by + j), d = (qx - m[0]) ** 2 + (qz - m[1]) ** 2;
-    if (d < d1) { d1 = d; m1 = m; c1 = [bx + i, by + j]; }
+// All lots in one district use the same Voronoi boundaries. A lot with enough
+// clearance on all 24 bisectors also has this district as its nearest seed.
+function districtEdges(ci: number, cj: number, center: [number, number]): Float64Array {
+  const edges = new Float64Array(24 * 5);
+  let k = 0;
+  // Test immediate neighbours first. Most candidates lie outside at least one.
+  for (const radius of [1, 2]) {
+    for (let j = -radius; j <= radius; j++) for (let i = -radius; i <= radius; i++) {
+      if (Math.max(Math.abs(i), Math.abs(j)) !== radius) continue;
+      const [x, z] = vpointJS(ci + i, cj + j), nx = x - center[0], nz = z - center[1];
+      edges[k++] = .5 * (center[0] + x);
+      edges[k++] = .5 * (center[1] + z);
+      edges[k++] = nx;
+      edges[k++] = nz;
+      edges[k++] = Math.hypot(nx, nz);
+    }
   }
-  let e = Infinity;
-  for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
-    if (!i && !j) continue;
-    const m = vpointJS(c1[0] + i, c1[1] + j), nx = m[0] - m1[0], nz = m[1] - m1[1], l = Math.hypot(nx, nz);
-    const dd = ((0.5 * (m1[0] + m[0]) - qx) * nx + (0.5 * (m1[1] + m[1]) - qz) * nz) / l;
-    if (dd < e) e = dd;
-  }
-  return { c1, e };
+  return edges;
 }
+
+function inside(edges: Float64Array, x: number, z: number, margin: number): boolean {
+  for (let k = 0; k < edges.length; k += 5) {
+    const d = (edges[k] - x) * edges[k + 2] + (edges[k + 1] - z) * edges[k + 3];
+    if (d < margin * edges[k + 4]) return false;
+  }
+  return true;
+}
+
 const gridJS = (cx: number, cy: number) => ({ theta: hfJS(cx, cy, 21) * Math.PI * 0.5, s: 74 + 50 * hfJS(cx, cy, 22), ox: hfJS(cx, cy, 23), oy: hfJS(cx, cy, 24) });
 function typeJS(cx: number, cy: number, D: number): number {
   const t = hfJS(cx, cy, 31);
@@ -75,9 +87,10 @@ function densAt(x: number, z: number): number {
 interface Building { x: number; z: number; w: number; d: number; h: number; y0: number; H: number; rot: number; seed: number; crown: number }
 
 /** The buildings round the downtowns: towers in the busy districts, mid-rises in a ring round each centre. */
-/** The same city for every song: generated once (~0.25 s) and kept. */
 let built: Building[] | null = null;
-function generate(): Building[] {
+export function* prepareTowers(): Generator<void, void> {
+  if (built) return;
+  let since = performance.now();
   const out: Building[] = [];
   const rnd = rng(1234);
   const { S, mainHW, minorHW } = LAYOUT;
@@ -91,6 +104,12 @@ function generate(): Building[] {
       if (seen.has(key)) continue;
       seen.add(key);
       const m = vpointJS(ci, cj), g = gridJS(ci, cj);
+      if (performance.now() - since >= 4) {
+        yield;
+        if (built) return;
+        since = performance.now();
+      }
+      const edges = districtEdges(ci, cj, m);
       const c = Math.cos(g.theta), s = Math.sin(g.theta), nb = Math.ceil(S / g.s) + 1;
       const offx = g.ox * g.s, offz = g.oy * g.s, i0 = Math.floor(offx / g.s), j0 = Math.floor(offz / g.s);
       for (let bj = j0 - nb; bj <= j0 + nb; bj++) for (let bi = i0 - nb; bi <= i0 + nb; bi++) {
@@ -98,8 +117,8 @@ function generate(): Building[] {
         const rx = (bi + 0.5) * g.s - offx, rz = (bj + 0.5) * g.s - offz;
         const qx = m[0] + c * rx - s * rz, qz = m[1] + s * rx + c * rz;
         const half = g.s / 2 - minorHW - 3;
-        const v = voronoiJS(qx, qz);
-        if (v.c1[0] !== ci || v.c1[1] !== cj || v.e < half * 1.42 + mainHW + 4) continue;
+        if (Math.abs(Math.floor(qx / S) - ci) > 1 || Math.abs(Math.floor(qz / S) - cj) > 1) continue;
+        if (!inside(edges, qx, qz, half * 1.42 + mainHW + 4)) continue;
         const [x, z] = unwarp(qx, qz);
         const dc = Math.hypot(x - cx, z - cz) / R0;
         if (dc > 1.7) continue;
@@ -136,7 +155,8 @@ function generate(): Building[] {
       }
     }
   }
-  return out;
+  // Publish only complete geometry. A cancelled load cannot leave a partial skyline.
+  built = out;
 }
 
 export const TOWER_VERT = /* glsl */ `
@@ -249,7 +269,7 @@ void main() {
   float T = transmit(vW);
   vec3 o = (col * T + fogCol(V) * (1.0 - T)) * uExposure;
   if (any(isnan(o)) || any(isinf(o))) o = vec3(0.0);
-  fragColor = vec4(o, 1.0);
+  fragColor = vec4(exposeCity(o), 1.0);
 }`;
 
 const LVERT = /* glsl */ `
@@ -290,7 +310,8 @@ export class Towers {
   readonly group = new THREE.Group();
   constructor(glsl: string, uniforms: Record<string, THREE.IUniform>) {
     const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
-    const bs = built ??= generate();
+    if (!built) for (const _ of prepareTowers()) { /* synchronous renders */ }
+    const bs = built!;
     const g = new THREE.InstancedBufferGeometry();
     g.index = box.index;
     g.setAttribute('position', box.getAttribute('position'));

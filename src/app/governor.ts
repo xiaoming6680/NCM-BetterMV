@@ -34,7 +34,7 @@ export class Governor {
   private upHold = 15000;
   step = 0;
 
-  constructor(private gl: WebGL2RenderingContext, readonly steps: number[]) {
+  constructor(private gl: WebGL2RenderingContext, readonly steps: number[], private onGpuTime?: (ms: number) => void) {
     this.ext = gl.getExtension('EXT_disjoint_timer_query_webgl2') as TimerExt | null;
   }
 
@@ -72,7 +72,11 @@ export class Governor {
     }
     while (this.pending.length && gl.getQueryParameter(this.pending[0].query, gl.QUERY_RESULT_AVAILABLE)) {
       const p = this.pending.shift()!;
-      if (p.counts) this.push(gl.getQueryParameter(p.query, gl.QUERY_RESULT) / 1e6);
+      if (p.counts) {
+        const ms = gl.getQueryParameter(p.query, gl.QUERY_RESULT) / 1e6;
+        this.push(ms);
+        this.onGpuTime?.(ms);
+      }
       gl.deleteQuery(p.query);
     }
   }

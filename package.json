@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "eval": "bun tools/eval-analysis.ts",
-    "test:rhythm": "node --experimental-transform-types --test tools/rhythm.test.ts",
+    "test:rhythm": "node --experimental-transform-types --test tools/rhythm.test.ts tools/beat-tracking.test.ts",
+    "test:performance": "node --experimental-transform-types --test tools/performance.test.ts tools/clock.test.ts",
     "test:lyrics": "node --experimental-transform-types --test tools/lyrics.test.ts",
     "plugin": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-plugin.ps1",
     "pack": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pack-plugin.ps1"
