@@ -9,6 +9,8 @@ export interface NeteaseLyric {
   lrc?: { lyric?: string };
   tlyric?: { lyric?: string };
   yrc?: { lyric?: string };
+  romalrc?: { lyric?: string };
+  yromalrc?: { lyric?: string };
   pureMusic?: boolean;
   nolyric?: boolean;
   uncollected?: boolean;
@@ -36,7 +38,7 @@ const seconds = (m: string, s: string, f?: string) => Number(m) * 60 + Number(s)
 const key = (t: number) => Math.round(t * 100);
 
 /** [time, text] pairs of an LRC document; credits written as JSON lines and [xx:…] tags are dropped. */
-function lrcEntries(text: string | undefined): Array<[number, string]> {
+export function lrcEntries(text: string | undefined): Array<[number, string]> {
   const out: Array<[number, string]> = [];
   for (const raw of String(text || '').replace(/\r\n?/g, '\n').split('\n')) {
     const line = raw.trim();
@@ -109,7 +111,10 @@ const tidy = (text: string) => text
 
 export function syllables(word: string): number {
   if (/[㐀-鿿豈-﫿぀-ヿ가-힯]/.test(word)) return 1;
-  const groups = word.toLowerCase().replace(/[^a-z]/g, '').replace(/e$/, '').match(/[aeiouy]+/g);
+  const lower = word.toLowerCase();
+  const vowels = lower.match(/[аеёиоуыэюяіїєαεηιουωάέήίόύώ]/gu);
+  if (vowels) return vowels.length;
+  const groups = lower.normalize('NFD').replace(/[^a-z]/g, '').replace(/e$/, '').match(/[aeiouy]+/g);
   return Math.max(1, groups ? groups.length : 1);
 }
 

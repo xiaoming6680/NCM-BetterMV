@@ -1448,7 +1448,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       ctl.append(b);
     }
     return row(host, style ? '本曲风格' : '逐字时间', ctl, undefined,
-      style ? undefined : '自动优先用网易云逐字时间。音频对齐需要对齐包，失败时保留原时间。');
+      style ? undefined : '自动保留网易云逐字时间，对齐包检测到连续错行时才会纠正。选择音频对齐可重新计算每个字。');
   };
   const QUALITY_NAME: Record<Config['quality'], string> = { auto: '自动', high: '高', mid: '中', low: '低' };
 
@@ -1625,7 +1625,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       set?.('off', '正在安装');
     } else if (st.kind === 'ready') {
       if (full) { state('已安装'); ctl.append(button('删除', () => void removePack())); }
-      set?.('ok', '已安装：逐句歌词按音频对齐，节拍和鼓点按音频识别');
+      set?.('ok', '已安装，可按歌声对齐逐字时间、纠正错行，并识别节拍和鼓点');
     } else if (st.kind === 'removing') { state('正在删除…'); set?.('off', '正在删除'); }
     else {
       state('安装失败：' + st.message, true);

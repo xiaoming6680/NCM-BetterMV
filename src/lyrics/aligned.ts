@@ -5,7 +5,7 @@ import type { LyricLine } from '../types.ts';
 import { syllables } from './parse.ts';
 
 /** A line as the pack placed it: per word [start, end] (end null: not found), null when not placed; mean letter probability. */
-export interface AlignedLine { words: Array<[number, number] | [number, null] | null>; conf: number | null }
+export interface AlignedLine { words: Array<[number, number] | [number, null] | null>; conf: number | null; anchor?: number }
 export interface AlignResult { version: number; id: number; lines: AlignedLine[]; device?: string; ms?: Record<string, number>; error?: string }
 
 /** Lines whose letters fit the audio worse than this (mean probability) keep the spread estimate (docs/ALIGNER.md). */
@@ -26,7 +26,7 @@ function believed(r: AlignedLine, syl: number[], stamp: number): Array<number | 
   const out: Array<number | null> = [];
   let before = 0, sungTo: number | null = null, doubt = false;
   r.words.forEach((w, j) => {
-    const s = w && typeof w[0] === 'number' ? w[0] : null;
+    const s = w && Number.isFinite(w[0]) && w[0] >= 0 ? w[0] : null;
     if (s !== null && ((sungTo !== null && s - sungTo > PAUSE) || s > stamp + BUDGET + PER_SYLLABLE * before)) doubt = true;
     out.push(doubt ? null : s);
     if (s !== null && !doubt) sungTo = typeof w![1] === 'number' ? w![1] : s + 0.3;
@@ -45,12 +45,16 @@ export function applyAlignment(lines: LyricLine[], result: AlignResult, accepted
   let changed = 0;
   lines.forEach((line, i) => {
     const r = result.lines[i];
-    if (!r || r.conf === null || r.conf < MIN_CONF || r.words.length !== line.words.length) return;
+    if (!r || r.conf === null || !Number.isFinite(r.conf) || r.conf < MIN_CONF ||
+        !Array.isArray(r.words) || r.words.length !== line.words.length) return;
+    if (r.words.some(w => w && (!Number.isFinite(w[0]) || w[0] < 0 || (w[1] != null && (!Number.isFinite(w[1]) || w[1] < w[0]))))) return;
+    if (r.anchor != null && (!Number.isFinite(r.anchor) || r.anchor !== r.words[0]?.[0] || Math.abs(r.anchor - line.start) > 12)) return;
     const syl = line.words.map(w => syllables(w.text));
-    const starts = believed(r, syl, line.start);
+    const starts = believed(r, syl, r.anchor ?? line.start);
     const known = starts.flatMap((s, j) => (s === null ? [] : [j]));
     if (!known.length) return;
-    const next = lines[i + 1]?.start ?? Infinity;
+    const nextCue = result.lines[i + 1]?.anchor;
+    const next = nextCue != null && Number.isFinite(nextCue) ? nextCue : lines[i + 1]?.start ?? Infinity;
     const t: number[] = new Array(line.words.length);
     for (const j of known) t[j] = starts[j]!;
     // Before the first placed word and after the last: 0.3 s a syllable; between two placed words: by syllables.
@@ -63,6 +67,7 @@ export function applyAlignment(lines: LyricLine[], result: AlignResult, accepted
       for (let j = a + 1; j < b; j++) { acc += syl[j - 1]; t[j] = t[a] + (t[b] - t[a]) * acc / total; }
     }
     for (let j = known[known.length - 1] + 1; j < t.length; j++) t[j] = t[j - 1] + 0.3 * syl[j - 1];
+    t[0] = Math.max(0, t[0]);
     for (let j = 1; j < t.length; j++) t[j] = Math.max(t[j], t[j - 1]);
     line.words.forEach((w, j) => {
       const sungTo = starts[j] !== null ? r.words[j]?.[1] : null;
@@ -77,7 +82,8 @@ export function applyAlignment(lines: LyricLine[], result: AlignResult, accepted
         w.end = Math.max(t[j] + 0.15, Math.min(end, next - 0.05));
       }
     });
-    line.start = Math.min(line.start, line.words[0].start);
+    // Even when the source cue is early, switch the line with its voice.
+    line.start = line.words[0].start;
     // (Not the estimate's end: from the stamp alone a line is given up to 0.6 s a syllable, and stayed up long after
     // the singer had stopped.)
     line.end = line.words[line.words.length - 1].end;

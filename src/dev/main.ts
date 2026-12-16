@@ -11,7 +11,8 @@ import { setWordEffects } from '../lyrics/effects.ts';
 import { loadFonts, fontPreset, setLyricFont } from '../render/text.ts';
 import { parseWiki } from '../meta/wiki.ts';
 import { prepareSong, styleFor, yieldToPage } from '../app/prepare.ts';
-import { applyAlignment, jobKey, jobLines, needsAlignment, pcm16k } from '../plugin/aligner.ts';
+import { jobKey, jobLines, pcm16k } from '../plugin/aligner.ts';
+import { audioLines, resolvedLines } from '../lyrics/source.ts';
 import { parseChorus } from '../plugin/source.ts';
 import { MvPlayer } from '../app/player.ts';
 import type { StyleId } from '../style/style.ts';
@@ -87,13 +88,18 @@ async function main() {
       analysis: useReference ? async lines => fromReference(await fetch('/reference/audio.json').then(r => r.json()), lines) : undefined,
       // ?align: word times from the aligner pack, through the dev server (the plugin's job, lines and rules).
       refineLines: params.has('align') ? async (lines, duration) => {
-        if (!needsAlignment(lines)) return;
+        if (!lines.length) return;
+        const work = audioLines(lines, demo ? null : lyricDoc, duration, true);
         cover.textContent = '对齐歌词…';
-        const json = new TextEncoder().encode(JSON.stringify({ version: 1, id: songId, rate: 16000, channels: 1, lines: jobLines(lines, duration) }));
+        const json = new TextEncoder().encode(JSON.stringify({ version: 1, id: songId, rate: 16000, channels: 1, lines: jobLines(work, duration) }));
         const pcm = await pcm16k(audioBuf);
-        const r = await fetch(`/align/${jobKey(songId, lines)}`, { method: 'POST', body: new Blob([new Uint32Array([json.length]), json, pcm]) }).then(r => r.json());
+        const r = await fetch(`/align/${jobKey(songId, work)}`, { method: 'POST', body: new Blob([new Uint32Array([json.length]), json, pcm]) }).then(r => r.json());
         if (r.error) console.warn('对齐失败', r.error);
-        else console.log('对齐', applyAlignment(lines, r), '/', lines.length, '句', r.ms);
+        else {
+          const found = resolvedLines(lines, work, r, true);
+          if (found) lines.splice(0, lines.length, ...found);
+          console.log('对齐', found?.filter((l,i) => l === work[i]).length ?? 0, '/', lines.length, '句', r.ms);
+        }
       } : undefined,
       // ?beats uses the plugin default. Explicit levels reproduce the old grids.
       beatLevel: params.get('beats') === 'full' ? 'full' : params.get('beats') === 'half' ? 'half' : undefined,

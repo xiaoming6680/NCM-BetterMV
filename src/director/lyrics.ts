@@ -159,10 +159,13 @@ export class LyricTrack {
     };
   }
 
-  /** The newest line on screen. */
+  /** Single-line effects follow the voice. The next line may already be animating in. */
   current(t: number): LineState | null {
     const v = this.visible(t);
-    return v.length ? v[v.length - 1] : null;
+    for (let i = v.length - 1; i >= 0; i--) {
+      if ((v[i].line.words[0]?.start ?? v[i].line.start) <= t) return v[i];
+    }
+    return null;
   }
 
   state(i: number, t: number, exit = 0): LineState {

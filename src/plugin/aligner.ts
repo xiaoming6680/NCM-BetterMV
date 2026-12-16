@@ -11,6 +11,8 @@ import type { BeatThisInput } from '../analysis/beatthis.ts';
 import type { AlignResult } from '../lyrics/aligned.ts';
 export { applyAlignment, type AlignResult, type AlignedLine } from '../lyrics/aligned.ts';
 import { execArg } from './exec.ts';
+import wordScript from '../../tools/aligner/align.py?raw';
+import phonetics from '../../tools/aligner/fa.py?raw';
 import drumScript from '../../tools/aligner/drums.py?raw';
 import rhythmScript from '../../tools/aligner/rhythm.py?raw';
 import drumLicense from '../../tools/aligner/licenses/ADTOF-LICENSE.txt?raw';
@@ -19,6 +21,7 @@ import drumNotice from '../../tools/aligner/licenses/ADTOF-NOTICE.txt?raw';
 const RELEASE = 'https://github.com/xiaoming6680/NCM-BetterMV/releases/download/aligner-v2/';
 /** The pack format this plugin speaks (the pack's version.json). */
 const PACK_VERSION = 2;
+const WORD_REVISION = 'words-3';
 const JOB_TIMEOUT_MS = 8 * 60 * 1000;
 /** Beats are waited for before the MV starts: past this the song goes on with the plugin's own beats. */
 const BEATS_TIMEOUT_MS = 40 * 1000;
@@ -26,6 +29,7 @@ const DRUM_REVISION = 'd0e809bb1c1b6fe8a4a00c576852117a0636ab5a';
 /** The drum model: from the pack's own release first, else its pinned upload on Hugging Face (often out of reach in China). */
 const DRUM_URLS = [`${RELEASE}adtof_frame_rnn.onnx`, `https://huggingface.co/thebluescreen/adtof-drums-onnx/resolve/${DRUM_REVISION}/adtof_frame_rnn.onnx`];
 const DRUM_HASH = '189ca3c2bc7339a5f0fdc0bb11069d4bcc4fafabd142e945228c368c379b6227';
+let wordRuntime: string | undefined;
 let drumRuntime: Promise<string | null> | undefined;
 
 /** A small optional model for an already installed pack. No audio leaves the computer. */
@@ -140,6 +144,7 @@ async function sha256(blob: Blob): Promise<string | null> {
 export async function installPack(): Promise<void> {
   if (state.kind === 'installing' || state.kind === 'removing') return;
   drumRuntime = undefined;
+  wordRuntime = undefined;
   set({ kind: 'installing', done: 0, total: 0, note: '正在读取文件清单…' });
   try {
     const dir = await packDir();
@@ -202,15 +207,15 @@ export async function removePack(): Promise<void> {
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-/** Lyrics worth aligning: timed by line only (word-timed lyrics already say when each word is sung). */
+/** Alignment jobs operate on copies prepared by audioLines, never the original YRC. */
 export const needsAlignment = (lines: LyricLine[]) => lines.length > 0 && lines.every(l => !l.timedWords);
 
 /** What a job is keyed by: the song and its lines (a lyric edit on NetEase's side makes a new one). */
 export function jobKey(id: number, lines: LyricLine[]): string {
   let h = 0x811c9dc5;
-  const s = JSON.stringify(lines.map(l => [Math.round(l.start * 100), l.words.map(w => w.text)]));
+  const s = JSON.stringify(lines.map(l => [Math.round(l.start * 1000), l.backing || l.typed, l.reading, l.words.map(w => w.text)]));
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
-  return `${id}-${(h >>> 0).toString(16)}`;
+  return `${WORD_REVISION}-${id}-${(h >>> 0).toString(16)}`;
 }
 
 /** An alignment made before for these lines, or null. */
@@ -220,13 +225,13 @@ export async function cachedAlignment(id: number, lines: LyricLine[]): Promise<A
   try {
     const dir = await packDir();
     const r: AlignResult = JSON.parse(await betterncm.fs.readFileText(`${dir}\\cache\\${jobKey(id, lines)}.json`));
-    return r && !r.error && Array.isArray(r.lines) && r.lines.length === lines.length ? r : null;
+    return r && r.id === id && !r.error && Array.isArray(r.lines) && r.lines.length === lines.length ? r : null;
   } catch { return null; }
 }
 
 /** The lines as the pack takes them: backing lines (wholly in brackets) and typed-out ones (src/lyrics/typed.ts) are not aligned. */
 export const jobLines = (lines: LyricLine[], duration: number) =>
-  lines.map((l, i) => ({ start: l.start, next: lines[i + 1]?.start ?? duration, words: l.backing || l.typed ? [] : l.words.map(w => w.text) }));
+  lines.map((l, i) => ({ start: l.start, next: lines[i + 1]?.start ?? duration, reading: l.reading, words: l.backing || l.typed ? [] : l.words.map(w => w.text) }));
 
 /** The song as the pack hears it: 16 kHz mono, 16-bit. */
 export async function pcm16k(audio: ArrayBuffer): Promise<Int16Array<ArrayBuffer>> {
@@ -251,15 +256,24 @@ export function alignSong(id: number, lines: LyricLine[], duration: number, audi
     const key = jobKey(id, lines);
     await mkdirs(`${dir}\\work`);
     await mkdirs(`${dir}\\cache`);
+    // Ship only the updated decoder. The pack's Python, acoustic model and
+    // the worker used for beats stay untouched, including on existing installs.
+    const worker = `${dir}\\${WORD_REVISION}`;
+    if (wordRuntime !== worker) {
+      await mkdirs(worker);
+      await betterncm.fs.writeFileText(`${worker}\\fa.py`, phonetics);
+      await betterncm.fs.writeFileText(`${worker}\\align.py`, wordScript);
+      wordRuntime = worker;
+    }
     const pcm = await pcm16k(audio);
     const pcmPath = `${dir}\\work\\${key}.pcm`, jobPath = `${dir}\\work\\${key}.job.json`;
     const out = `${dir}\\cache\\${key}.json`, progress = `${dir}\\work\\${key}.progress.json`;
     await betterncm.fs.writeFile(pcmPath, new Blob([pcm]));
     await betterncm.fs.writeFileText(jobPath, JSON.stringify({
-      version: 1, id, audio: pcmPath, rate: 16000, channels: 1, out, progress, lines: jobLines(lines, duration),
+      version: 1, id, audio: pcmPath, rate: 16000, channels: 1, threads: 4, out, progress, model: `${dir}\\models\\mms_fa.onnx`, lines: jobLines(lines, duration),
     }));
     // (Started directly, without a window: BetterNCM hides it.)
-    await betterncm.app.exec(`"${dir}\\python\\pythonw.exe" ${execArg(`${dir}\\align.py`)} ${execArg(jobPath)}`, false, false);
+    await betterncm.app.exec(`"${dir}\\python\\pythonw.exe" ${execArg(`${worker}\\align.py`)} ${execArg(jobPath)}`, false, false);
     const t0 = Date.now();
     while (Date.now() - t0 < JOB_TIMEOUT_MS) {
       await sleep(800);

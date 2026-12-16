@@ -65,7 +65,7 @@ def session(device=None, threads=0, model=None):
     so = ort.SessionOptions()
     so.log_severity_level = 3
     if threads: so.intra_op_num_threads = threads
-    path = model or model_path()
+    path = model_path(model or MODEL)
     if device != 'cpu' and 'DmlExecutionProvider' in ort.get_available_providers():
         try:
             return ort.InferenceSession(path, so, providers=['DmlExecutionProvider', 'CPUExecutionProvider']), 'dml'
@@ -129,7 +129,8 @@ def run(job):
 
     t1 = time.time()
     progress('align', 0)
-    lines = [{'start': float(l['start']), 'next': float(l['next']), 'words': [str(w) for w in l['words']]} for l in job['lines']]
+    lines = [{'start': float(l['start']), 'next': float(l['next']), 'words': [str(w) for w in l['words']],
+              'reading': str(l.get('reading') or '')} for l in job['lines']]
     result = fa.align(lp, lines)
     ms['align'] = round((time.time() - t1) * 1000)
     ms['total'] = round((time.time() - t0) * 1000)
@@ -140,7 +141,7 @@ def main():
     below_normal_priority()
     sys.path.insert(0, HERE)
     job_path = sys.argv[1]
-    with open(job_path, encoding='utf-8') as f: job = json.load(f)
+    with open(job_path, encoding='utf-8-sig') as f: job = json.load(f)
     try:
         out = run(job)
     except Exception as e:

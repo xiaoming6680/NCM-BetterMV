@@ -14,7 +14,7 @@ import {
 import { ProgressClock } from './clock.ts';
 import { PlaybackMeter, rendererName } from './performance.ts';
 import { fetchChorus, fetchLyric, fetchWiki, getAudio, loadCover, songCacheDir, SourceError } from './source.ts';
-import { alignSong, cachedAlignment, checkPack, needsAlignment, trackSongBeats, watchPack } from './aligner.ts';
+import { alignSong, cachedAlignment, checkPack, trackSongBeats, watchPack } from './aligner.ts';
 import { startUpdates } from './update.ts';
 import { isRecordingKeys, keyCombo, keyLabel, loadConfig, mvButton, Overlay, pixelRatio, settingsView, type BarSection, type Config, type QueueTrack } from './ui.ts';
 import type { MenuEntry } from './menu.ts';
@@ -590,10 +590,11 @@ function start(client: Client): void {
         onProgress: (stage, p) => job.progress?.(stage, p),
         // Word times found before (aligner pack) go in before the analysis reads the lyrics.
         refineLines: async (lines, duration) => {
-          if (source === 'original' || (source === 'auto' && !needsAlignment(lines))) return;
-          work = audioLines(lines, lyric, duration);
+          if (source === 'original' || !lines.length || (!packReady && source === 'auto')) return;
+          work = audioLines(lines, lyric, duration, source === 'auto');
           const r = await cachedAlignment(song.id, work);
-          const found = r && resolvedLines(lines, work, r);
+          const found = r && resolvedLines(lines, work, r, source === 'auto');
+          if (r && !found && source === 'auto') work = undefined;
           if (found) { lines.splice(0, lines.length, ...found); wordsFromPack = true; }
         },
         // Beats from the aligner pack (Beat This!), waited for: they decide the cuts. Ahead of time on the CPU.
@@ -633,7 +634,7 @@ function start(client: Client): void {
     aligned.set(target, 'aligning');
     void alignSong(target.id, work, target.duration, audio).then(r => {
       if (sources.get(target) !== timingOf(config, target.id)) return;
-      const found = r && resolvedLines(target.lines, work, r);
+      const found = r && resolvedLines(target.lines, work, r, sources.get(target) === 'auto');
       if (found) {
         target.lines = found;
         aligned.set(target, 'aligned');

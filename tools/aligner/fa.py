@@ -6,6 +6,7 @@
 # to them, each line held near its line timestamp so a repeated line can't slide onto the repeat next to it.
 # Measured in docs/ALIGNER.md.
 import re
+import unicodedata
 import numpy as np
 
 LABELS = ['-', 'a', 'i', 'e', 'n', 'o', 'u', 't', 's', 'r', 'm', 'k', 'l', 'd', 'g', 'h', 'y', 'b', 'p', 'w', 'c',
@@ -42,30 +43,106 @@ def _hangul(ch):
     return _L[l].replace('_', '') + _V[v] + (_T[t].replace('_', '') if t else '')
 
 _pinyin = None
+# Folds Latin extensions and common alphabets to the acoustic model's 26 letters.
+_FOLD = str.maketrans({
+    'æ':'ae', 'œ':'oe', 'ø':'o', 'ß':'ss', 'ł':'l', 'đ':'d', 'ð':'d', 'þ':'th', 'ı':'i', '’':"'",
+    **dict(zip('абвгдежзиклмнопрстуфхцчшщъыьэюяєіїґ', 'a b v g d e zh z i k l m n o p r s t u f kh ts ch sh shch _ y _ e yu ya ye i yi g'.split(), strict=True)),
+    **dict(zip('αβγδεζηθικλμνξοπρσςτυφχψω', 'a v g d e z i th i k l m n x o p r s s t i f ch ps o'.split(), strict=True)),
+    **dict(zip('ابتثجحخدذرزسشصضطظعغفقكلمنهويىةپچژگکی', 'a b t th j h kh d dh r z s sh s d t z a gh f q k l m n h w y a h p ch zh g k y'.split(), strict=True)),
+})
 
-def romanize(word):
-    """Letter indices the model knows for a word: Han as toneless pinyin, kana and hangul romanised, Latin as is.
-    Empty for words with none (numbers, kanji read in Japanese are still read as pinyin — close enough to place)."""
+
+def _han(text):
     global _pinyin
-    if HAN.search(word):
-        if _pinyin is None:
-            from pypinyin import lazy_pinyin
-            _pinyin = lazy_pinyin
-        word = ''.join(_pinyin(word))
+    if _pinyin is None:
+        from pypinyin import lazy_pinyin
+        _pinyin = lazy_pinyin
+    return _pinyin(text, errors=lambda part: list(part))
+
+
+def _latin(text):
+    # Kana and hangul have to be read before decomposing combining marks.
     out = []
-    for ch in word.lower():
+    for ch in unicodedata.normalize('NFKC', text).lower():
         if '぀' <= ch <= 'ヿ': out.append(_kana(ch))
         elif HANGUL.match(ch): out.append(_hangul(ch))
+        elif ch in 'ёйї': out.append({'ё':'yo', 'й':'y', 'ї':'yi'}[ch])
         else: out.append(ch)
-    s = ''.join(out).replace('’', "'").replace('ü', 'u')
-    for src, dst in (('àáâãäå', 'a'), ('èéêë', 'e'), ('ìíîï', 'i'), ('òóôõöø', 'o'), ('ùúû', 'u'), ('ç', 'c'), ('ñ', 'n'), ('ýÿ', 'y')):
-        s = re.sub(f'[{src}]', dst, s)
-    return [IDX[c] for c in s if c in IDX and c not in '*-']
+    folded = unicodedata.normalize('NFD', ''.join(out)).translate(_FOLD)
+    return ''.join(c for c in folded if c in IDX and c not in '*-')
+
+
+def romanize(word):
+    return [IDX[c] for c in _latin(''.join(_han(word)) if HAN.search(word) else word)]
+
+
+def _japanese(words, reading):
+    """Split service romaji on matching kana and mora boundaries. With no
+    reliable reading, leave kanji for interpolation rather than forcing pinyin."""
+    sounds = ['' if HAN.search(w) else _latin(w) for w in words]
+    parts = [_latin(p).replace("'", '') for p in reading.split()]
+    roman = ''.join(parts)
+    if not roman or len(roman) > 512 or len(words) > 180: return sounds
+    boundaries, end = set(), 0
+    for p in parts:
+        end += len(p)
+        boundaries.add(end)
+    # Short kana like "o" can also occur inside the previous kanji's reading.
+    # Keep ambiguous cuts until the rest of the sequence has matched.
+    costs, steps = {0: 0.}, []
+    for i, (word, sound) in enumerate(zip(words, sounds)):
+        options = [sound.replace("'", '')]
+        if word in ('は', 'へ', 'を'): options.append({'は':'wa', 'へ':'e', 'を':'wo'}[word])
+        if word in 'ゃゅょャュョ': options.append(sound[-1:])
+        if i+1 < len(words) and words[i+1] in 'ゃゅょャュョ' and sound.endswith('i'): options.append(sound[:-1])
+        if word in 'っッ' and i+1 < len(words): options.append(sounds[i+1][:1])
+        kanji = bool(HAN.search(word))
+        next_costs, prev = {}, {}
+        for pos, cost in costs.items():
+            if kanji:
+                ends = range(pos+1, min(pos+10, len(roman))+1)
+            else:
+                ends = [pos+len(s) for s in options if roman.startswith(s, pos)]
+            for j in ends:
+                if kanji and roman[j-1] not in 'aeioun': continue
+                score = cost + (.1*(j-pos-3.5)**2 if kanji else 0) + (0 if j in boundaries else .4)
+                if score < next_costs.get(j, float('inf')):
+                    next_costs[j], prev[j] = score, pos
+        if not next_costs: return sounds
+        costs = next_costs
+        steps.append(prev)
+    pos = len(roman)
+    if pos not in costs: return sounds
+    for i in reversed(range(len(words))):
+        prev = steps[i][pos]
+        sounds[i] = roman[prev:pos]
+        pos = prev
+    return sounds
+
+
+def _pronunciations(line):
+    words = line['words']
+    if line.get('reading') or re.search('[ぁ-ヺ]', ''.join(words)):
+        sounds = _japanese(words, line.get('reading', ''))
+    else:
+        # Keep phrase context for polyphonic Han characters, without changing word ownership.
+        text = ''.join(words)
+        pieces = _han(text) if HAN.search(text) else None
+        if pieces and len(pieces) == len(text):
+            sounds, at = [], 0
+            for word in words:
+                sounds.append(_latin(''.join(pieces[at:at+len(word)])))
+                at += len(word)
+        else:
+            sounds = [_latin(w) for w in words]
+    return [[] if aside else [IDX[c] for c in s] for s, aside in zip(sounds, asides(words))]
 
 def syllables(word):
     """Rough syllable count, as the plugin counts them (src/lyrics/parse.ts): a CJK character is one."""
     if re.search(r'[぀-ヿ㐀-鿿豈-﫿가-힯]', word): return len(re.findall(r'[぀-ヿ㐀-鿿豈-﫿가-힯]', word))
-    groups = re.findall(r'[aeiouy]+', re.sub(r'e$', '', re.sub(r'[^a-z]', '', word.lower())))
+    vowels = re.findall('[аеёиоуыэюяіїєαεηιουωάέήίόύώ]', word.lower())
+    if vowels: return len(vowels)
+    groups = re.findall(r'[aeiouy]+', re.sub(r'e$', '', _latin(word)))
     return max(1, len(groups))
 
 OPEN, CLOSE = '(（[【', ')）]】'
@@ -160,23 +237,106 @@ def viterbi(lp, targets, lo, hi):
         s -= int(back[t, s])
     return first, last, score / np.maximum(frames, 1)
 
-def align(lp, lines, pre=0.5, late=1.5, post=0.5, max_group=15.0, base=2.0, per_syllable=0.8, lead=0.04):
-    """lines: [{'start': s, 'next': s, 'words': [text]}] (next = the following line's start).
-    Returns per line {'words': [[start, end] or None], 'conf': mean letter probability or None}.
-    A line's letters stay between its timestamp − pre and the next line's + post, and within base + per_syllable
-    seconds a syllable of its start: before a long instrumental the next line is far away, and a hook's letters would
-    otherwise drift onto the vocal chops of the drop after it. Starts are moved `lead` earlier: CTC marks a letter a
-    frame or two after it begins."""
+def _recover(lines, narrow, wide):
+    """A run of different phrases must fit the audio better in the same direction.
+    A wider window alone also finds repeated hooks, background vocals and noise."""
+    proposal, on_cue = {}, {}
+    for i, (line, old, new) in enumerate(zip(lines, narrow, wide)):
+        placed = [w for w in new['words'] if w]
+        if not placed or not new['words'][0] or sum(map(len, line['phones'])) < 3: continue
+        start = float(placed[0][0])
+        delta = start - line['start']
+        neighbour = i-1 if delta < 0 else i+1
+        if not 0 <= neighbour < len(lines): neighbour = i
+        gap = abs(lines[neighbour]['start'] - line['start'])
+        if abs(delta) < .75 or abs(delta) > min(12., max(3., gap + 1.25)): continue
+        if any(b[0] - a[1] > 3 for a, b in zip(placed, placed[1:])): continue
+        if placed[-1][1] - start > line['budget'] + .5: continue
+        quality = new['conf'] or 0
+        gain = quality - (old['conf'] or 0)
+        if abs(start - lines[neighbour]['start']) < .65 and quality >= .035 and gain > -.03:
+            on_cue[i] = (start, delta, gain)
+        if abs(delta) < 1.05: continue
+        # Refrains close to another copy are ambiguous, even if that copy
+        # is louder. Require especially clear evidence to move such a line.
+        repeated = any(lines[j]['phones'] == line['phones'] and abs(lines[j]['start'] - line['start']) < 24
+                       for j in range(max(0, i-10), min(len(lines), i+11)) if j != i)
+        if quality < (.32 if repeated else .15) or gain < .055: continue
+        proposal[i] = (start, delta, gain)
+
+    accepted = set()
+    for i, (_, delta, gain) in proposal.items():
+        for j in (i-1, i+1):
+            if j not in proposal or lines[i]['phones'] == lines[j]['phones']: continue
+            if abs(lines[i]['start'] - lines[j]['start']) > 14: continue
+            _, other, improvement = proposal[j]
+            if delta * other > 0 and gain + improvement >= .20:
+                accepted.add(i)
+                break
+
+    # Three distinct consecutive matches on the adjacent cue also support
+    # softer words in the same verse. Never accept a loop of the same text.
+    for i in on_cue:
+        for length in (3, 4, 5):
+            ids = range(i, i+length)
+            if not all(j in on_cue and on_cue[j][1]*on_cue[i][1] > 0 for j in ids): break
+            if sum(on_cue[j][2] for j in ids) < .065 * length: continue
+            if len({tuple(map(tuple, lines[j]['phones'])) for j in ids}) < 3: continue
+            for j in ids:
+                proposal[j] = on_cue[j]
+                accepted.add(j)
+
+    # Do not splice a corrected run over an uncorrected neighbour. Check both
+    # ends again after rejecting a boundary, including across decoding groups.
+    starts = [next((float(w[0]) for w in r['words'] if w), l['start']) for l, r in zip(lines, narrow)]
+    while accepted:
+        discard = set()
+        for i in accepted:
+            a = proposal[i][0]
+            if i and a <= (proposal[i-1][0] if i-1 in accepted else starts[i-1]): discard.add(i)
+            if i+1 < len(lines) and a >= (proposal[i+1][0] if i+1 in accepted else starts[i+1]): discard.add(i)
+            if i-1 not in accepted and i+1 not in accepted: discard.add(i)
+        if not discard: break
+        accepted -= discard
+    for i in accepted:
+        narrow[i] = dict(wide[i], anchor=proposal[i][0])
+    return narrow
+
+
+def align(lp, lines, pre=.8, late=1.5, post=.5, max_group=15.0, base=2., per_syllable=.8, lead=.04):
+    """Decode once close to the source and once with neighbouring phrases in play.
+    The two paths reuse one acoustic inference. Only corroborated runs may move."""
+    prepared = []
+    for l in lines:
+        budget = base + per_syllable * sum(syllables(w) for w in l['words'])
+        prepared.append(dict(l, phones=_pronunciations(l), budget=budget,
+                             next=min(l['next'], l['start'] + budget)))
+    # A wildcard may cover backing music, but swallowing distinct vocal onsets
+    # should cost a little more than sitting in silence.
+    local = lp.copy()
+    local[:, STAR] = .2 * np.clip(lp[:, BLANK], -8, 0)
+    near = _fit(local, prepared, pre, late, post, max_group, lead)
+    if len(lines) < 2: return near
+    wide = _fit(lp, prepared, 12., 12., 12., 55., lead, wide=True)
+    return _recover(prepared, near, wide)
+
+
+def _fit(lp, lines, pre, late, post, max_group, lead, wide=False):
     dur = len(lp) / FPS
-    lines = [dict(l, next=min(l['next'], l['start'] + base + per_syllable * sum(syllables(w) for w in l['words']))) for l in lines]
     result = [{'words': [None] * len(l['words']), 'conf': None} for l in lines]
     groups, cur = [], []
     for i, l in enumerate(lines):
-        if cur and (l['start'] - lines[cur[0]]['start'] > max_group or l['start'] - lines[cur[-1]]['next'] > 0.5):
+        if cur and (l['start'] - lines[cur[0]]['start'] > max_group or l['start'] - lines[cur[-1]]['next'] > (pre if wide else .5)):
             groups.append(cur); cur = []
         cur.append(i)
     if cur: groups.append(cur)
     for g in groups:
+        # Include one neighbour on either side of a wide group to stop the
+        # first/last word borrowing a similar sound from the preceding verse.
+        begin, end = g[0], g[-1]
+        if wide:
+            if begin and lines[begin]['start'] - lines[begin-1]['next'] <= pre: g = [begin-1] + g
+            if end+1 < len(lines) and lines[end+1]['start'] - lines[end]['next'] <= pre: g = g + [end+1]
         w0 = max(0.0, lines[g[0]]['start'] - pre)
         w1 = min(dur, max(lines[i]['next'] for i in g) + post)
         f0, f1 = int(w0 * FPS), int(w1 * FPS)
@@ -187,10 +347,18 @@ def align(lp, lines, pre=0.5, late=1.5, post=0.5, max_group=15.0, base=2.0, per_
             l = lines[i]
             a = max(0, int((l['start'] - pre) * FPS) - f0)
             b = min(span, int((l['next'] + post) * FPS) - f0)
-            first_hi = min(b, int((l['start'] + late) * FPS) - f0)
+            if wide:
+                # Search at most one neighbouring cue in either direction.
+                prev = lines[i-1]['start'] if i else l['start']
+                after = lines[i+1]['start'] if i+1 < len(lines) else l['start']
+                a = max(a, int(min(l['start'] - 3., prev - 1.25) * FPS) - f0)
+                # Time constraints refer to the corrected onset, not the later CTC peak.
+                latest = min(l['start'] + late, max(l['start'] + 3., after + 1.25))
+                first_hi = min(b, round((latest + lead) * FPS) - f0)
+            else:
+                first_hi = min(b, int((l['start'] + late) * FPS) - f0)
             started = False
-            for j, (w, aside) in enumerate(zip(l['words'], asides(l['words']))):
-                letters = [] if aside else romanize(w)
+            for j, letters in enumerate(l['phones']):
                 if not letters: continue
                 for k, c in enumerate(letters):
                     targets.append(c); lo.append(a); hi.append(b if started else first_hi)
@@ -205,6 +373,7 @@ def align(lp, lines, pre=0.5, late=1.5, post=0.5, max_group=15.0, base=2.0, per_
         for k, o in enumerate(owner):
             if o is None: continue
             i, j, is_first, is_last = o
+            if i < begin or i > end: continue
             probs.setdefault(i, []).append(float(np.exp(score[k])))
             cell = result[i]['words'][j] or [None, None]
             if is_first: cell[0] = round(max(0.0, (f0 + first[k]) / FPS - lead), 3)

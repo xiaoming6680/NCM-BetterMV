@@ -10,7 +10,6 @@
 # as the answer for songs NetEase has no yrc for.
 import argparse, glob, io, json, os, re, sys, time, urllib.request
 import numpy as np
-import soundfile as sf
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -27,6 +26,7 @@ ap.add_argument('ids', nargs='*')
 ap.add_argument('--model', required=True)
 ap.add_argument('--cpu', action='store_true')
 ap.add_argument('--ttml')
+ap.add_argument('--pcm-dir', help='local 22050 Hz mono s16 fixtures with cached lyric documents')
 a = ap.parse_args()
 
 # --- lyrics, as src/lyrics/parse.ts reads them -------------------------------------------------------------------
@@ -170,8 +170,12 @@ def lyric(sid):
     return d
 
 import onnxruntime as ort
-sess = ort.InferenceSession(a.model, providers=([] if a.cpu else ['DmlExecutionProvider']) + ['CPUExecutionProvider'])
-audio_files = cached_audio()
+opts = ort.SessionOptions()
+opts.intra_op_num_threads = 4
+sess = ort.InferenceSession(a.model, opts, providers=([] if a.cpu else ['DmlExecutionProvider']) + ['CPUExecutionProvider'])
+audio_files = ({os.path.splitext(name)[0]: os.path.join(a.pcm_dir, name) for name in os.listdir(a.pcm_dir)
+                if name.endswith('.s16') and os.path.isfile(os.path.join(STORE, 'lyrics', name[:-4] + '.json'))}
+               if a.pcm_dir else cached_audio())
 ids = a.ids or sorted(audio_files)
 err = {'before': [], 'after': [], 'first': [], 'rest': []}
 lines_used = [0, 0]
@@ -185,16 +189,21 @@ for sid in ids:
     truth = ttml_lines(open(ttml, encoding='utf-8').read()) if ttml and os.path.exists(ttml) else yrc_lines((doc.get('yrc') or {}).get('lyric'))
     ps = pairs(lrc, truth) if lrc and truth else []
     if not ps: continue
-    raw = (np.frombuffer(open(audio_files[sid], 'rb').read(), np.uint8) ^ 0xA3).tobytes()
-    y, rate = sf.read(io.BytesIO(raw), dtype='float32', always_2d=True)
+    if a.pcm_dir:
+        mono, rate = np.fromfile(audio_files[sid], dtype='<i2').astype(np.float32) / 32768, 22050
+    else:
+        import soundfile as sf
+        raw = (np.frombuffer(open(audio_files[sid], 'rb').read(), np.uint8) ^ 0xA3).tobytes()
+        y, rate = sf.read(io.BytesIO(raw), dtype='float32', always_2d=True)
+        mono = y.mean(1)
     t0 = time.time()
-    lp = fa.emissions(sess, fa.resample(y.mean(1), rate))
+    lp = fa.emissions(sess, fa.resample(mono, rate))
     res = fa.align(lp, [{'start': p['start'], 'next': p['next'], 'words': p['tokens']} for p in ps])
     t_align += time.time() - t0
     song = []
     for p, r in zip(ps, res):
         base = spread(p['tokens'], p['start'], p['next'])
-        got = apply(p['tokens'], r, p['start'])
+        got = apply(p['tokens'], r, r.get('anchor', p['start']))
         lines_used[0] += got is not None; lines_used[1] += 1
         for j, (e, b, tr) in enumerate(zip(got or base, base, p['truth'])):
             err['after'].append(abs(e - tr)); err['before'].append(abs(b - tr)); err['first' if j == 0 else 'rest'].append(abs(e - tr))

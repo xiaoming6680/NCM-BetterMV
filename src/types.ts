@@ -84,6 +84,8 @@ export interface LyricLine {
   words: LyricWord[];
   /** true when word times came from NetEase's word-level lyrics, false when they were spread over the line. */
   timedWords: boolean;
+  /** Optional phonetic guide for alignment only. Never displayed as lyric text. */
+  reading?: string;
   translation?: string;
   /** Sung wholly in brackets in the lyrics: backing vocals or a vocal chop (the brackets are dropped from the text). */
   backing?: boolean;

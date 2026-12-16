@@ -58,6 +58,57 @@ test('a sustained line floats, clears the next line and returns to the same pose
   }
 });
 
+test('late audio can move several lines past their former neighbours together', () => {
+  const lines = [2,5,8].map((start, i) => ({
+    start, end:start+1, text:String(i), translation:String(i+3),
+    words:[{start,end:start+.3,text:String(i)}], timedWords:true,
+  }));
+  const work = audioLines(lines, null, 16, true);
+  const out = resolvedLines(lines, work, {version:2, id:1, lines: [5.2,8.2,11.2].map(anchor => ({
+    // Sustain to the following cue so the outgoing and entering lines overlap.
+    anchor, conf:.65, words:[[anchor,anchor+2.7] as [number,number]],
+  }))}, true)!;
+  assert.deepEqual(out.map(l => l.start), [5.2,8.2,11.2]);
+  assert.deepEqual(out.map(l => l.words[0].start), out.map(l => l.start));
+  assert.deepEqual(lines.map(l => l.start), [2,5,8]);
+  assert.deepEqual(out.map(l => l.translation), ['3','4','5']);
+  const track = new LyricTrack(out);
+  assert.equal(track.current(5.05), null);
+  assert.deepEqual(track.visible(8.05).map(l => l.index), [0,1]);
+  assert.equal(track.current(8.05)?.index, 0);
+  assert.equal(track.current(8.2)?.index, 1);
+});
+
+test('automatic verification leaves reliable native rows untouched, including at a fallback boundary', () => {
+  const original = [4,7,10].map((start,i) => ({
+    start,end:start+.5,text:String(i),words:[{start,end:start+.5,text:String(i)}], timedWords:true,
+  }));
+  const verify = (second: number | undefined) => resolvedLines(original, audioLines(original, null, 15, true), {
+    version:2, id:1, lines:[
+      {words:[[4.3,4.5]],conf:.71},
+      {words:[[second ?? 7.1,(second ?? 7.1)+.4]],conf:.7,anchor:second},
+      {words:[null],conf:null},
+    ],
+  }, true);
+  assert.equal(verify(undefined), null);
+  assert.equal(verify(3.5), null);
+  assert.equal(verify(11), null);
+  const kept = verify(5.1)!;
+  assert.equal(kept[0],original[0]);
+  assert.equal(kept[1].start,5.1);
+  assert.equal(kept[2],original[2]);
+});
+
+test('phonetic hints follow the matching cue without replacing the display text', () => {
+  const doc = {lrc:{lyric:'[00:02.00]漢字かな\n[00:05.00]テスト'},romalrc:{lyric:'[00:02.10]kanji kana\n[00:09.00]other'}};
+  const original = parseNeteaseLyric(doc,10);
+  const work = audioLines(original,doc,10,true);
+  assert.equal(work[0].reading,'kanji kana');
+  assert.equal(work[1].reading,undefined);
+  assert.equal(work[0].text,original[0].text);
+  assert.equal(original[0].reading,undefined);
+});
+
 test('rapid lyrics suppress large sweeps and a late syllable can move aside before fading', () => {
   const lines = [0,.08,.16,2,3].map(start => ({start,end:start+.08,text:'X',timedWords:true,words:[{text:'X',start,end:start+.08}]}));
   lines[3].words.push({text:'Y',start:2.99,end:3.1});
