@@ -12,7 +12,7 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import type { FrameCtx, MvScene, SceneInit, Shot } from './types.ts';
-import { clamp01, fitFov, narrowness, rng, smooth } from './types.ts';
+import { clamp01, fitFov, rng, smooth } from './types.ts';
 import { LyricOrbit } from './lyricSpace.ts';
 import { voiceOpts } from './lyricBlock.ts';
 import { hue, v3 } from './fractal.ts';
@@ -146,6 +146,7 @@ export class BlackHole implements MvScene {
   private orbit: LyricOrbit;
   private readonly soft: boolean;
   private az = 0;
+  private readonly tangent = new THREE.Vector3();
 
   constructor(private init: SceneInit, look: 'pulse' | 'ballad' = 'pulse') {
     this.soft = look === 'ballad';
@@ -177,10 +178,7 @@ export class BlackHole implements MvScene {
     this.kickV = Float64Array.from(kept, h => h[1]);
 
     // The words round the hole, outside the disk.
-    this.orbit = new LyricOrbit(palette, { style: this.soft ? 'poem' : 'hook', em: 0.34, radius: 3.0, mode: 'band', trans: { em: 0.15, radius: 3.0 }, ...voiceOpts(look, init.seed) });
-    this.orbit.group.scale.setScalar(3.6);
-    // (Below the hole, clear of the shadow and the arch.)
-    this.orbit.group.position.y = -3.3;
+    this.orbit = new LyricOrbit(palette, { style: this.soft ? 'poem' : 'hook', em: 0.34, radius: 3.0, mode: 'band', turnOutFrom: .40, trans: { em: 0.15, radius: 3.0 }, ...voiceOpts(look, init.seed) });
     this.scene.add(this.orbit.group);
     this.resize(init.aspect);
   }
@@ -195,10 +193,9 @@ export class BlackHole implements MvScene {
     this.camera.aspect = aspect;
     this.camera.fov = fitFov(34, aspect);
     this.camera.updateProjectionMatrix();
-    // A narrow frame's translation in rows as wide as the frame where the band comes nearest (about 14 units off in
-    // the side views), inside the edges' fade; a wide one keeps its row.
+    // The closest framing is the edge view. Reserve room for a beat zoom and the edge fade.
     const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
-    this.orbit.setWidth(narrowness(aspect) < 1 ? (2 * 0.72 * 14 * tan * aspect) / this.orbit.group.scale.x : Infinity);
+    this.orbit.setWidth(2 * .72 * 14 * tan * aspect / 2.9);
   }
 
   /** The march's resolution: a share of the canvas. */
@@ -229,11 +226,22 @@ export class BlackHole implements MvScene {
     const cam = this.camera;
     cam.position.set(Math.sin(az) * Math.cos(el) * r, Math.sin(el) * r, Math.cos(az) * Math.cos(el) * r);
     // (Seen from the side, the hole sits in the upper part of the frame and the ring of words in the lower third.)
-    cam.lookAt(0, shot.variant === 'top' ? 0 : -2.2, 0);
+    const targetY = shot.variant === 'top' ? 0 : -2.2;
+    cam.lookAt(0, targetY, 0);
     // (Edge on, a slight roll: the disk a little off the horizontal, as the reference holds it.)
     if (shot.variant !== 'top') cam.rotateZ(side * 0.09);
     cam.updateMatrixWorld();
     this.az = az;
+
+    // A horizontal orbit seen from above puts its near arc below the frame.
+    // Tilt around the tangent through the centre, keeping the sung word
+    // on the near arc and leaving space below it for the translation.
+    const pitch = Math.atan2(cam.position.y - targetY, r * Math.cos(el));
+    const incline = shot.variant === 'top' ? .35 : shot.variant === 'tilt' ? .20 : .16;
+    const band = this.orbit.group;
+    band.scale.setScalar(shot.variant === 'top' ? 3.4 : 2.9);
+    band.position.y = targetY - .65 - .9 * Math.max(0, 1 - cam.aspect);
+    band.quaternion.setFromAxisAngle(this.tangent.set(Math.cos(az), 0, -Math.sin(az)), incline - pitch);
   }
 
   update(ctx: FrameCtx): void {

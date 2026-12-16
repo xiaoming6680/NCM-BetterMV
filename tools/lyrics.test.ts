@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { parseNeteaseLyric, tokenize } from '../src/lyrics/parse.ts';
 import { LyricTrack } from '../src/director/lyrics.ts';
 import { lineCues, wordFlight, type LineCue } from '../src/director/lyricMotion.ts';
-import type { Shot } from '../src/scenes/types.ts';
+import type { FrameCtx, SceneInit, Shot } from '../src/scenes/types.ts';
+import { BlackHole } from '../src/scenes/blackhole.ts';
+import { Color, Vector3 } from 'three';
 import { chunksOf, LyricGates } from '../src/scenes/lyricSpace.ts';
 import { audioLines, resolvedLines } from '../src/lyrics/source.ts';
 import { readSongs, styleOf, timingOf } from '../src/plugin/songOptions.ts';
@@ -56,6 +58,36 @@ test('a sustained line floats, clears the next line and returns to the same pose
     assert.ok(Math.abs(m.x) < .04 && Math.abs(m.y) < .051 && m.lift <= 1);
     assert.deepEqual(track.motion(st), m);
   }
+});
+
+test('black hole keeps the near lyric arc and translation in view even at the top camera and beat zoom', () => {
+  const lyrics = new LyricTrack([]);
+  const init = {
+    lyrics, aspect: 1.53, seed: 222,
+    palette: { ink: new Color(0), paper: new Color(0xffffff), signal: new Color(0xffccff), accent: new Color(0x4737bd) },
+    music: { downbeats: [], env: () => .5, visual: { progress: (t:number) => t/10, seconds: (t:number) => t } },
+  } as unknown as SceneInit;
+  const scene = new BlackHole(init, 'ballad');
+  const band = scene.scene.children.find(c => c.userData.lyrics)!;
+  try {
+    for (const aspect of [9/16, 1, 1797/1175, 16/9, 21/9]) {
+      scene.resize(aspect);
+      for (const variant of ['edge','tilt','top']) for (const t of [0,5,10]) {
+        const shot = { variant, start:0, end:10, seed:222, section:{energy:.7, label:'chorus'} } as Shot;
+        scene.update({ t, shot, lyrics, music:init.music, fx:{} } as FrameCtx);
+        const cam = scene.camera;
+        cam.zoom = 1.15;
+        cam.updateProjectionMatrix();
+        band.updateMatrixWorld(true);
+        const az = Math.atan2(cam.position.x,cam.position.z);
+        for (const y of [0, -.34*1.25]) {
+          const p = new Vector3(3*Math.sin(az),y,3*Math.cos(az)).applyMatrix4(band.matrixWorld).project(cam);
+          assert.ok(Math.abs(p.x) < .15 && p.y > -.89 && p.y < -.2 && p.z < 1 && p.z > -1,
+            `${variant} at ${aspect}: ${p.toArray()}`);
+        }
+      }
+    }
+  } finally { scene.dispose(); }
 });
 
 test('late audio can move several lines past their former neighbours together', () => {

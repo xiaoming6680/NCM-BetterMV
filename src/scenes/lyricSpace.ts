@@ -449,6 +449,8 @@ export interface OrbitOptions {
    * band: standing round the group's y axis, facing out, read left to right from outside.
    */
   mode: 'flat' | 'band';
+  /** Delay the turn away on wide orbits so a sustained final word stays on the near arc. */
+  turnOutFrom?: number;
   face?: Face;
   /** Translation: flat, round the bottom of a circle of this radius, read upright; band, a row under the words. */
   trans?: { em: number; radius: number };
@@ -557,6 +559,8 @@ export class LyricOrbit {
       }
     }
     this.group.add(root);
+    // The edge test also runs on the first frame after a cut or a seek.
+    root.updateWorldMatrix(false, false);
     return { root, glyphs, word, wordS, trans, transLen, transRows };
   }
 
@@ -614,7 +618,8 @@ export class LyricOrbit {
       const b = this.lines.get(st.index) ?? this.lines.set(st.index, this.build(st)).get(st.index)!;
       // A leaving line turns on, the way the sung words went, by a quarter circle as it fades.
       const drift = lyrics.motion(st, o.style === 'poem');
-      const away = drift.lift * Math.PI * .5 + drift.x * 1.4;
+      const leave = o.turnOutFrom == null ? drift.lift : smooth((st.lift - o.turnOutFrom) / (1 - o.turnOutFrom));
+      const away = leave * Math.PI * .5 + drift.x * 1.4;
       const turn = this.turn(b, st, anchorAt) + (flat ? away : -away);
       b.glyphs.forEach((g, gi) => {
         const wi = b.word[gi];
