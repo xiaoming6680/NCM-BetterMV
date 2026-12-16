@@ -49,9 +49,13 @@ BetterMV 是网易云音乐 PC 版的插件（基于 [BetterNCM](https://github.
 
 ### 颜色只取自封面，每次播放都不同
 
-MV 以歌曲封面为主色，有 43 个场景和 4 种风格。自动模式参考曲风、鼓点和人声安排每段的开场，副歌再来时有机会回到熟悉的画面。手动指定风格会保留原来的选景规则。
+MV 从歌曲封面取色，提供律动、抒情、字和墨四种风格。自动模式参考曲风、鼓点和人声安排每段的开场，副歌再来时有机会回到熟悉的画面。手动指定风格会保留原来的选景规则。
 
 「律动」会在鼓点密集的快歌高潮切换远近机位。拍点、频谱和波形随音乐进出，快切时歌词保持连贯。「裂核」的晶体平时合拢，鼓点停顿前后的重音能让它打开再合上。自动模式下，低频突然收住、重鼓回归时，有机会从晶体特写一下拉到「蚀环」全景。可在「画面 → 音乐前景」关闭频谱和波形，在「场景」里单独开关「裂核」和「蚀环」。
+
+| 裂核 · 重音时晶体打开 | 蚀环 · 频谱沿暗星升起 |
+|:---:|:---:|
+| <img src="public/previews/core.webp" alt="晶体与环形频谱" width="420"> | <img src="public/previews/rail.webp" alt="暗星边缘的频谱与光流" width="420"> |
 
 | 律动 | 抒情 |
 |:---:|:---:|
@@ -66,9 +70,9 @@ MV 以歌曲封面为主色，有 43 个场景和 4 种风格。自动模式参�
 | <img src="docs/images/look-riso.jpg" alt="孔版印刷" width="210"> | <img src="docs/images/look-hibit.jpg" alt="像素" width="210"> | <img src="docs/images/look-ascii.jpg" alt="字符" width="210"> | <img src="docs/images/look-vhs.jpg" alt="录像带" width="210"> |
 
 <details>
-<summary>场景一览</summary>
+<summary>更多场景预览</summary>
 
-<p align="center"><img src="docs/images/scenes.jpg" alt="全部场景" width="880"></p>
+<p align="center"><img src="docs/images/scenes.jpg" alt="部分场景预览" width="880"></p>
 
 </details>
 
