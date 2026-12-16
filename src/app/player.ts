@@ -8,6 +8,8 @@ import { Director, planLooks, planShots, type LookId } from '../director/directo
 import { Relief } from '../scenes/relief.ts';
 import { Diorama } from '../scenes/diorama.ts';
 import { Bokeh } from '../scenes/bokeh.ts';
+import { MusicLayer } from '../director/musicLayer.ts';
+import { CoreStage, RailStage } from '../scenes/velocity.ts';
 import { Tunnel } from '../scenes/tunnel.ts';
 import { VOICES, voiceFor } from '../scenes/lyricBlock.ts';
 import { Drive } from '../scenes/drive.ts';
@@ -28,6 +30,7 @@ import { AlignScene } from '../scenes/align.ts';
 import { ScopeScene } from '../scenes/scope.ts';
 import { Vinyl } from '../scenes/vinyl.ts';
 import { Clouds } from '../scenes/clouds.ts';
+import { prepareTowers } from '../scenes/cityTowers.ts';
 import { City, cityPrograms } from '../scenes/city.ts';
 import { Aurora, auroraPrograms } from '../scenes/aurora.ts';
 import { CanvasScene } from '../scenes/canvas.ts';
@@ -57,6 +60,7 @@ function disposeScene(root: THREE.Object3D, keep: THREE.Texture): void {
   const textures = new Set<THREE.Texture>();
   root.traverse(o => {
     const mesh = o as THREE.Mesh;
+    if (mesh instanceof THREE.InstancedMesh) mesh.dispose();
     if (mesh.geometry) mesh.geometry.dispose();
     const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
     for (const m of materials) {
@@ -100,6 +104,7 @@ export class MvPlayer {
    * user: “还要随机性”). Reloading the same song for a settings change keeps it.
    */
   seed = 0;
+  musicLayer = true;
   private seedFor = -1;
   /** Counts the loads begun: one built in slices (loadInSlices) stops when another begins. */
   private loads = 0;
@@ -171,20 +176,24 @@ export class MvPlayer {
     const lines = lyricDelay ? song.lines.map(l => ({ ...l, start: l.start + lyricDelay, end: l.end + lyricDelay, words: l.words.map(w => ({ ...w, start: w.start + lyricDelay, end: w.end + lyricDelay })) })) : song.lines;
     this.lines = lines;
     const lyrics = new LyricTrack(lines);
+    lyrics.rhythm = music.visual;
     const init: SceneInit = {
       cover: song.cover, coverPixels: song.coverPixels, coverSize: song.coverSize, palette: song.palette,
       music, lyrics, aspect: this.engine.aspect, title: song.name, artists: song.artists, stereo: song.stereo, xyMusic: song.xyMusic, armillary: armillarySpec(song.analysis, song.id), seed: this.seed,
     };
     // Pure music (or a song whose lyrics NetEase doesn't have) gets no word plates.
-    let shots = planShots(music, style, this.seed, { graphic: song.palette.graphic, lyrics: song.lines.length > 0 }, off);
+    let shots = planShots(music, style, this.seed, { graphic: song.palette.graphic, lyrics: song.lines.length > 0 }, off,
+      style.automatic && !only && !song.xyMusic && !retake ? { genres: song.wiki?.genres ?? [], lines: song.lines } : undefined);
     if (only) shots.forEach((sh, i) => { sh.scene = only.scene; sh.variant = only.variants[i % only.variants.length]; });
     else if (song.xyMusic) shots = scopeOnly(shots);
     if (retake) shots = retake(shots, music);
+    lyrics.arrange(shots, this.seed);
     const look = style.look;
     // The plates with a version of their own on rice paper (the 墨 style); the rest draw ink as they draw a ballad.
     const paper = style.id === 'ink' ? 'ink' : look;
     const make: Record<SceneId, () => MvScene> = {
       relief: () => new Relief(init), shatter: () => new Shatter(init), diorama: () => new Diorama(init), bokeh: () => new Bokeh(init),
+      core: () => new CoreStage(init), rail: () => new RailStage(init),
       tunnel: () => new Tunnel(init, look), drive: () => new Drive(init), kaleido: () => new Kaleido(init, look), flip: () => new Flip(init, look),
       rings: () => new Rings(init, look), poster: () => new Poster(init, look), ridges: () => new Ridges(init, paper), halftone: () => new Halftone(init, look), particles: () => new Particles(init, look),
       ink: () => new Ink(init, song.name), crystal: () => new ArmillaryScene(init), cards: () => new CardsScene(init), debug: () => new DebugScene(init), subdivide: () => new SubdivideScene(init, look), align: () => new AlignScene(init), scope: () => new ScopeScene(init),
@@ -193,11 +202,12 @@ export class MvPlayer {
       ripple: () => new Ripple(init, look), channel: () => new Channel(init, look), orb: () => new Orb(init, look),
       menger: () => new Menger(init, look), sierpinski: () => new Sierpinski(init, look), cantor: () => new Cantor(init, look),
       papercut: () => new PaperCut(init), rain: () => new RainScene(init), lanterns: () => new LanternScene(init), neon: () => new NeonScene(init),
-      kinetic: () => new KineticType(init), blackhole: () => new BlackHole(init, look), cubes: () => new Cubes(init, look), dots: () => new DotMatrix(init, look),
+      kinetic: () => new KineticType(init), scatter: () => new KineticType(init, true), blackhole: () => new BlackHole(init, look), cubes: () => new Cubes(init, look), dots: () => new DotMatrix(init, look),
     };
     // (The plates slow to build even alone, built in steps of their own: the canvas's stroke plan, the subdivided
     // ball's levels; 0.1–0.25 s each in NetEase's Chromium.)
     const stepped: Partial<Record<SceneId, () => Generator<void, MvScene>>> = {
+      city: function* () { yield* prepareTowers(); yield; return new City(init, look); },
       canvas: () => CanvasScene.building(init, paper, init.seed), subdivide: () => SubdivideScene.building(init, look),
     };
     yield;
@@ -214,6 +224,13 @@ export class MvPlayer {
     yield;
     if (this.loads !== token) return;
     this.director = new Director(style, shots, this.scenes, music, lyrics, song.palette, init.armillary, song.cover, !only && song.xyMusic, looks);
+    if (this.musicLayer && style.id === 'pulse' && !this.director.pure && song.stereo) {
+      const layer = new MusicLayer(music, song.stereo, song.palette, lyrics);
+      layer.mount('core', this.scenes.core);
+      layer.mount('rail', this.scenes.rail);
+      this.director.overlay.musicLayer = layer;
+      this.director.overlay.scene.add(layer.group);
+    }
     this.hud.sigilLabel = this.director.sigil?.label ?? '';
     const last = lines[lines.length - 1];
     const opening = this.director.shots[0]?.scene !== 'cards';
@@ -287,6 +304,8 @@ export class MvPlayer {
     if (!director || !music || !song) return;
     const stop = () => cancelled() || this.director !== director;
     const lyrics = new LyricTrack(this.lines), aspect = this.engine.aspect;
+    lyrics.rhythm = music.visual;
+    lyrics.arrange(director.shots, this.seed);
     const posed: MvScene[] = [], compiling: Array<Promise<unknown>> = [];
     // Every plate's shaders compile together off the page's thread (Engine.compile), each set going once the plate is
     // posed, a plate between pauses (posing them all in one go — their words drawn — held the page up for 0.2 s).

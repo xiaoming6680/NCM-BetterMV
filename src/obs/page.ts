@@ -5,7 +5,8 @@
 // NetEase's own. It tells the server whether OBS shows it, so the plugin can stop drawing its own MV page meanwhile.
 import { MvPlayer } from '../app/player.ts';
 import { styleFor, yieldToPage, type PreparedSong } from '../app/prepare.ts';
-import { loadFonts } from '../render/text.ts';
+import { setWordEffects } from '../lyrics/effects.ts';
+import { loadFonts, setLyricFont } from '../render/text.ts';
 import type { SceneId } from '../scenes/types.ts';
 import type { LookId } from '../director/director.ts';
 import { OBS_VERSION, readSong, type ObsPlan, type ObsState } from './snapshot.ts';
@@ -96,7 +97,7 @@ function note(text: string | null): void {
   if (noteEl.textContent !== t) noteEl.textContent = t;
 }
 
-const planKey = (p: ObsPlan | null) => (p ? `${p.style}|${p.off.join(',')}|${p.lyricDelay}|${p.seed}` : '');
+const planKey = (p: ObsPlan | null) => (p ? `${p.lyricFont}|${p.wordEffects}|${p.musicLayer}|${p.style}|${p.off.join(',')}|${p.lyricDelay}|${p.seed}` : '');
 
 let player: MvPlayer | null = null;
 /** The song file on the player, the one being loaded, and the plan it was loaded with. */
@@ -139,6 +140,9 @@ async function show(file: string, plan: ObsPlan): Promise<void> {
 
 function load(song: PreparedSong, plan: ObsPlan): void {
   planned = planKey(plan);
+  setLyricFont(plan.lyricFont);
+  setWordEffects(plan.wordEffects);
+  player!.musicLayer = plan.musicLayer !== false;
   player!.load(song, styleFor(song, plan.style), new Set(plan.off as Array<SceneId | LookId>), undefined, undefined, plan.lyricDelay, plan.seed);
 }
 

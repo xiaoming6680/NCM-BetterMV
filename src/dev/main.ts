@@ -7,7 +7,8 @@
 // takes the audio from that file instead (a song NetEase hasn't finished caching) · ?nochorus analyses without NetEase's
 // chorus mark (the analysis' chorus hint).
 // Keys: Space play/pause · ←/→ ±5 s · S back to the sample start · H hide the UI · D debug line · click the bar to seek.
-import { loadFonts } from '../render/text.ts';
+import { setWordEffects } from '../lyrics/effects.ts';
+import { loadFonts, fontPreset, setLyricFont } from '../render/text.ts';
 import { parseWiki } from '../meta/wiki.ts';
 import { prepareSong, styleFor, yieldToPage } from '../app/prepare.ts';
 import { applyAlignment, jobKey, jobLines, needsAlignment, pcm16k } from '../plugin/aligner.ts';
@@ -94,8 +95,8 @@ async function main() {
         if (r.error) console.warn('对齐失败', r.error);
         else console.log('对齐', applyAlignment(lines, r), '/', lines.length, '句', r.ms);
       } : undefined,
-      // ?beats=full: fast songs on every beat instead of half their tempo.
-      beatLevel: params.get('beats') === 'full' ? 'full' : 'half',
+      // ?beats uses the plugin default. Explicit levels reproduce the old grids.
+      beatLevel: params.get('beats') === 'full' ? 'full' : params.get('beats') === 'half' ? 'half' : undefined,
       // ?beats: beats (and drums, with the drum model) from the aligner pack, through the dev server (the plugin's job).
       beats: params.has('beats') ? async (audio, duration) => {
         cover.textContent = '识别节拍…';
@@ -111,6 +112,9 @@ async function main() {
     },
   );
   const style = styleFor(song, (params.get('style') as StyleId) || 'auto');
+  const lyricFont = fontPreset(params.get('font')), wordEffects = params.get('effects') !== '0';
+  setLyricFont(lyricFont);
+  setWordEffects(wordEffects);
   const player = new MvPlayer(stage);
   // ?film=0: without the finish (FinishShader), for before / after comparisons.
   if (params.get('film') != null) player.engine.filmScale = Number(params.get('film'));
@@ -232,7 +236,7 @@ async function main() {
     const t0 = performance.now();
     const r = await fetch(api('song/' + file), { method: 'POST', headers: { 'x-bmv-key': key }, body: blob });
     const ms = Math.round(performance.now() - t0);
-    const plan = { style: (params.get('style') as StyleId) || 'auto', off: [...off], lyricDelay: 0, seed: player.seed };
+    const plan = { lyricFont, wordEffects, style: (params.get('style') as StyleId) || 'auto', off: [...off], lyricDelay: 0, seed: player.seed };
     const push = () => fetch(api('state'), {
       method: 'POST', headers: { 'x-bmv-key': key, 'content-type': 'application/json' },
       body: JSON.stringify({

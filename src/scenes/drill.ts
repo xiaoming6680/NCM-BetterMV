@@ -268,10 +268,11 @@ export abstract class DrillPlate extends FractalPlate {
 
   override update(ctx: FrameCtx): void {
     super.update(ctx);
-    // A lens's finish: the corners darkened and fringed, a soft glow, little grain (the picture should be soft).
-    ctx.fx.vignette = 0.7;
-    ctx.fx.ca = Math.max(ctx.fx.ca, 0.25);
-    ctx.fx.bloom = this.soft ? 0.55 : 0.5;
+    // Keep fine openings legible between impacts; let the moving light mark the drum.
+    const hit = ctx.music.pulse('kick', ctx.t, 0.16);
+    ctx.fx.vignette = 0.58;
+    ctx.fx.ca = Math.max(ctx.fx.ca, 0.07 + 0.07 * hit);
+    ctx.fx.bloom = (this.soft ? 0.25 : 0.21) + 0.06 * hit;
     ctx.fx.grain = 0.02;
   }
 
@@ -300,13 +301,20 @@ export abstract class DrillPlate extends FractalPlate {
  * shade's hue. The colour is the light's (the cover's paper and signal), the shade only faintly the cover's second
  * colour. A plate's `shade` calls `lit(p, n, rd, t, base)`; `haze` is here.
  */
-export function drillLook(p: { ink: THREE.Color; signal: THREE.Color; accent: THREE.Color; paper: THREE.Color }): string {
+export function drillLook(p: { ink: THREE.Color; signal: THREE.Color; accent: THREE.Color; paper: THREE.Color }, shape: 'menger' | 'sierpinski' | 'cantor'): string {
   const grey = (c: THREE.Color, k: number) => { const l = (c.r + c.g + c.b) / 3; return c.clone().lerp(new THREE.Color(l, l, l), k); };
   const wall = hue(p.paper).lerp(new THREE.Color(1, 1, 1), 0.6).lerp(hue(p.signal), 0.06).multiplyScalar(0.9);
   const air = hue(p.paper).lerp(new THREE.Color(1, 1, 1), 0.4).lerp(hue(p.accent), 0.25).multiplyScalar(0.42);
   const shade = grey(hue(p.accent).lerp(hue(p.ink), 0.5), 0.65).multiplyScalar(0.5);
   const edge = grey(hue(p.accent).lerp(hue(p.ink), 0.6), 0.5).multiplyScalar(0.18);
   const sun = hue(p.paper).lerp(new THREE.Color(1, 1, 1), 0.3).lerp(hue(p.signal), 0.15);
+  // Distinguish the three kinds of stone even if the cover was monochrome.
+  const sky = new THREE.Color({ menger: 0x579ac8, sierpinski: 0x9270c6, cantor: 0x5283a4 }[shape]);
+  const key = new THREE.Color({ menger: 0xafeafa, sierpinski: 0xffb7a5, cantor: 0xffb560 }[shape]);
+  air.lerp(sky.clone().multiplyScalar(0.48), 0.62);
+  shade.lerp(sky.clone().multiplyScalar(0.22), 0.62);
+  edge.lerp(sky.multiplyScalar(0.09), 0.46);
+  sun.lerp(key, 0.55);
   return /* glsl */ `
 const vec3 WALL = ${v3(wall)}, AIR = ${v3(air)}, SHADE = ${v3(shade)}, SUNC = ${v3(sun)}, GLOW = ${v3(hue(p.accent))}, SIG = ${v3(hue(p.signal))};
 #define GLOW_DUST SUNC
@@ -349,11 +357,12 @@ vec3 lit(vec3 p, vec3 n, vec3 rd, float t, vec3 base) {
   float occ = occlusion(q, n);
   float dif = max(dot(n, SUN), 0.0) * shadow(q);
   vec3 sky = mix(SHADE * 0.35, AIR * 1.2, clamp(0.5 + 0.5 * dot(n, SUN), 0.0, 1.0));
-  vec3 col = base * (SUNC * dif * 2.8 + sky * occ);
+  vec3 col = base * (SUNC * dif * 2.35 + sky * occ);
   col *= mix(0.06, 1.0, pow(occ, 1.6));
   col += GLOW * pow(1.0 - occ, 3.0) * 0.05;
   float e = (length(p - uCam) / uScale - uFold.z) / 0.18;
-  col += SIG * uFold.w * exp(-e * e) * (0.3 + 0.7 * occ) * 0.75;
+  float edge = 1.0 - clamp(abs(dot(rd, n)), 0.0, 1.0);
+  col += mix(SIG, SUNC, edge) * uFold.w * exp(-e * e) * (0.25 + 0.55 * occ + 0.6 * edge);
   return col;
 }`;
 }

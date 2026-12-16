@@ -7,13 +7,16 @@ import { coverTexture, type PreparedSong } from '../app/prepare.ts';
 import { STYLES, type StyleId } from '../style/style.ts';
 
 /** Bumped when the song file or the state changes shape: the page waits for data of its own version. */
-export const OBS_VERSION = 2;
+export const OBS_VERSION = 3;
 /** The local server's port unless the settings say otherwise. */
 export const OBS_PORT = 32109;
 const MAGIC = 0x31564d42; // "BMV1", little-endian
 
 /** How the MV is arranged, as the MV page plans it (src/plugin/main.ts plan). */
 export interface ObsPlan {
+  lyricFont: import('../render/text.ts').FontPreset;
+  wordEffects: boolean;
+  musicLayer?: boolean;
   style: StyleId | 'auto';
   /** Plates and looks turned off in the settings. */
   off: string[];

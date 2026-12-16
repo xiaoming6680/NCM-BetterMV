@@ -6,13 +6,15 @@ import type { Fx } from '../render/engine.ts';
 import type { Section } from '../types.ts';
 import type { ArmillarySpec } from '../sigil/armillary.ts';
 
-export type SceneId = 'relief' | 'shatter' | 'diorama' | 'bokeh' | 'tunnel' | 'drive' | 'kaleido' | 'flip' | 'rings' | 'poster' | 'ridges' | 'halftone' | 'particles' | 'ink' | 'crystal' | 'cards' | 'debug' | 'subdivide' | 'align' | 'scope' | 'vinyl' | 'clouds' | 'city' | 'aurora' | 'canvas' | 'pillars' | 'ripple' | 'channel' | 'orb' | 'menger' | 'sierpinski' | 'cantor' | 'papercut' | 'rain' | 'lanterns' | 'neon' | 'kinetic' | 'blackhole' | 'cubes' | 'dots';
+export type SceneId = 'core' | 'rail' | 'relief' | 'shatter' | 'diorama' | 'bokeh' | 'tunnel' | 'drive' | 'kaleido' | 'flip' | 'rings' | 'poster' | 'ridges' | 'halftone' | 'particles' | 'ink' | 'crystal' | 'cards' | 'debug' | 'subdivide' | 'align' | 'scope' | 'vinyl' | 'clouds' | 'city' | 'aurora' | 'canvas' | 'pillars' | 'ripple' | 'channel' | 'orb' | 'menger' | 'sierpinski' | 'cantor' | 'papercut' | 'rain' | 'lanterns' | 'neon' | 'kinetic' | 'scatter' | 'blackhole' | 'cubes' | 'dots';
 
 /** A section redrawn in another medium (src/render/looks.ts): a riso print, Hi-bit pixels, characters on a tube. */
-export type LookId = 'riso' | 'hibit' | 'ascii' | 'vhs';
+export type LookId = 'riso' | 'hibit' | 'ascii' | 'vhs' | 'etch';
 
 /** One camera setup inside a scene, between two downbeats. */
 export interface Shot {
+  /** Hard camera edits on a shared timeline. */
+  rapid?: boolean;
   scene: SceneId;
   start: number;
   end: number;

@@ -3,8 +3,6 @@
 //    shapes: a kick grows a triangle out of the middle, a snare flips a pair of small triangles in either side, a
 //    hi-hat grows a small triangle near an edge. Ballads: circles, no hi-hats. A section with hardly any kicks takes
 //    its downbeats for them.
-//  · Countdown: through a build or pre-chorus that rises into a louder section, a bar low in the frame fills towards
-//    the drop with a tick per beat and the bars left at its end; its last bar flickers in eighths.
 //  · Snare ticks: in other loud pulse sections, each snare flashes short ticks at the four edges of the frame.
 //  · Title card: each new section is announced top left — a rule sweeps out, the label slides in, then both go.
 //  · Credits: over the first seconds the song's name and artists stand low on the left, over a rule that sweeps out;
@@ -13,12 +11,14 @@
 //    the HUD's notation: rings and marks), except while the armillary has the whole frame.
 // Drawn additive in an orthographic frame (height 2), faded out with the picture.
 import * as THREE from 'three';
+import type { MusicLayer } from './musicLayer.ts';
 import { LineBatch } from '../render/lines.ts';
 import { textMesh, textPrimer, type Face } from '../render/text.ts';
 import type { Music } from './music.ts';
 import type { Style } from '../style/style.ts';
 import type { Palette } from '../render/palette.ts';
 import type { Shot } from '../scenes/types.ts';
+import { spring } from './spring.ts';
 import { clamp01, outExpo, rng, surge } from '../scenes/types.ts';
 import type { Fx } from '../render/engine.ts';
 import type { SectionLabel } from '../types.ts';
@@ -66,6 +66,7 @@ interface Card { index: number; label: Mesh }
 interface Credits { title: [Mesh, Mesh]; artist: [Mesh, Mesh] | null; windows: Array<[number, number]> }
 
 export class MgOverlay {
+  musicLayer?: MusicLayer;
   readonly scene = new THREE.Scene();
   readonly camera: THREE.OrthographicCamera;
   /** Where the badge is seen from (the camera, straight in front of it). */
@@ -111,6 +112,13 @@ export class MgOverlay {
     this.camera = new THREE.OrthographicCamera(-this.aspect, this.aspect, 1, -1, 0.1, 20);
     this.camera.position.set(0, 0, 5);
     if (badge) this.scene.add(badge.group);
+    // Echo and some looks composite the overlay over the picture from a transparent target.
+    // Lines add light but must leave the existing alpha intact, or their dim edges cover the sky.
+    const lines = this.lines.mesh.material;
+    lines.blending = THREE.CustomBlending;
+    lines.blendSrc = lines.blendDst = THREE.OneFactor;
+    lines.blendSrcAlpha = THREE.ZeroFactor;
+    lines.blendDstAlpha = THREE.OneFactor;
     this.scene.add(this.lines.mesh);
     this.scrim.renderOrder = -1;
     this.scrim.visible = false;
@@ -201,7 +209,7 @@ export class MgOverlay {
 
     // Drum shapes in big sections, each drum's hits since the section began (newest first) while they last.
     // (Kinetic type is a page of its own, the dot wall a screen: shapes over them fight their own.)
-    const shapes = busy && big && !FILMED.has(shot.scene) && shot.scene !== 'kinetic' && shot.scene !== 'dots';
+    const shapes = busy && !this.musicLayer && big && !FILMED.has(shot.scene) && shot.scene !== 'kinetic' && shot.scene !== 'dots';
     const each = (hits: Hits, life: number, draw: (i: number, age: number, x: number, s: number) => void) => {
       for (let i = lastIndex(hits.t, t); i >= 0; i--) {
         const age = t - hits.t[i];
@@ -256,26 +264,6 @@ export class MgOverlay {
       }
     }
 
-    // Countdown through a build that rises into a louder section: a bar low in the frame fills towards the drop, a
-    // tick per beat, the bars left at its end; its last bar flickers in eighths.
-    const next = m.a.sections[shot.sectionIndex + 1];
-    if (busy && (sec.label === 'build' || sec.label === 'pre') && next && next.energy > sec.energy + 0.08) {
-      const p = clamp01((t - sec.start) / Math.max(0.1, sec.end - sec.start));
-      const first = Math.ceil(m.beatPos(sec.start)), last = Math.floor(m.beatPos(sec.end - 0.001));
-      const step = Math.max(1, Math.ceil((last - first + 1) / 64));
-      const lastBar = sec.end - t <= m.at(t).barEnd - t + 0.01;
-      const flick = lastBar && !this.soft ? (Math.floor(info.pos * 2) % 2 === 0 ? 1 : 0.3) : 1;
-      const x0 = -0.55, x1 = 0.55, y = -0.84, k = 0.55 * flick;
-      seg(x0, y, x1, y, 1, paper, 0.18 * flick);
-      seg(x0, y, x0 + (x1 - x0) * p, y, 2, signal, k);
-      for (let b = first; b <= last; b += step) {
-        const at = m.timeOfBeat(b), fraction = clamp01((at - sec.start) / (sec.end - sec.start));
-        const x = x0 + (x1 - x0) * fraction, passed = at <= t, bar = m.a.beatInBar[b] === 0;
-        seg(x, y + 0.012, x, y + (bar ? 0.045 : 0.025), 1.2, passed ? signal : paper, (passed ? 0.7 : 0.25) * flick);
-      }
-      this.countdown(Math.max(1, m.barsBetween(t, sec.end)), x1 + 0.04, y, flick * vis);
-    } else this.countdown(0, 0, 0, 0);
-
     // Snare ticks at the edges in loud pulse sections (where the snares put no shapes up).
     if (busy && !this.soft && sec.energy > 0.6 && !shapes) {
       const i = lastIndex(this.snares, t);
@@ -285,7 +273,9 @@ export class MgOverlay {
         seg(-A + 0.05, 0, -A + 0.05 + d, 0, 1.6, paper, k);
         seg(A - 0.05, 0, A - 0.05 - d, 0, 1.6, paper, k);
         seg(0, 0.95, 0, 0.95 - d, 1.6, paper, k);
-        seg(0, -0.95, 0, -0.95 + d, 1.6, paper, k);
+        // The beat ring reaches y = -.907 on a strong kick. Keep the snare tick below it.
+        if (this.musicLayer) seg(0, -.97, 0, -.935, 1.6, paper, k);
+        else seg(0, -.95, 0, -.95 + d, 1.6, paper, k);
       }
     }
 
@@ -301,6 +291,7 @@ export class MgOverlay {
       badge.set({ turn: t * 0.5, beat: m.at(t).pos, bar: 0, whirl: 0, open: 1, align: 0, recede: 0, merge: 0, pulse: m.pulse('kick', t, 0.1), alpha: vis * 0.85 });
       badge.lines(L, 1, 1, this.badgeEye.set(badge.group.position.x, badge.group.position.y, 5), true);
     } else badge?.set({ alpha: 0 });
+    this.musicLayer?.draw(t, shot, this.aspect, busy ? 1 - fx.fade : 0, L, this.resolution.y / this.pixelRatio);
     L.commit(this.resolution, this.pixelRatio);
   }
 
@@ -315,47 +306,27 @@ export class MgOverlay {
     if (!show) return;
     const title = o.title[pick], artist = o.artist?.[pick];
     const x0 = -this.aspect + 0.14, y = -0.5;
-    const into = (d: number) => outExpo(clamp01((t - from - d) / 0.9));
+    const into = (d: number) => spring(t - from - d, .71, this.soft ? 0 : .22);
+    const depart = spring(t - to + .7, .77);
     const out = 1 - clamp01((t - (to - 0.7)) / 0.7);
     const ink = this.light ? this.palette.ink : this.palette.paper;
     // The rule sweeps out first; the name rises onto it; the artists follow under it.
     const maxW = this.aspect * 1.3;
     const titleW = Math.min(maxW, title.userData.width as number);
     title.scale.setScalar(titleW / (title.userData.width as number));
-    seg(x0, y, x0 + (titleW + 0.06) * into(0), y, 1.4, this.palette.signal, 0.9 * out);
-    title.position.set(x0, y + 0.085 - (1 - into(0.15)) * 0.05, 0);
+    seg(x0, y, x0 + (titleW + 0.06) * into(0) * (1 - depart), y, 1.4, this.palette.signal, 0.9 * out);
+    title.position.set(x0, y + 0.085 - (1 - into(.15)) * .113 + .075 * depart, 0);
     title.material.color.copy(ink);
-    title.material.opacity = into(0.15) * out;
+    title.material.opacity = clamp01(into(.15)) * out;
     this.scrim.scale.set(Math.max(1.8, titleW + 1.1), 1.15, 1);
     this.scrim.position.set(-this.aspect + this.scrim.scale.x / 2, -1 + 1.15 / 2, -1);
-    (this.scrim.material as THREE.ShaderMaterial).uniforms.uAlpha.value = 0.96 * into(0) * out;
+    (this.scrim.material as THREE.ShaderMaterial).uniforms.uAlpha.value = 0.96 * clamp01(into(0)) * out;
     if (artist) {
       artist.scale.setScalar(Math.min(1, maxW / (artist.userData.width as number)));
-      artist.position.set(x0 + (1 - into(0.35)) * -0.04, y - 0.07, 0);
+      artist.position.set(x0 + (1 - into(.31)) * -.08, y - .07 + .075 * depart, 0);
       artist.material.color.copy(ink);
-      artist.material.opacity = 0.75 * into(0.35) * out;
+      artist.material.opacity = 0.75 * clamp01(into(.31)) * out;
     }
-  }
-
-  private digits = new Map<number, Mesh>();
-  private shownDigit: Mesh | null = null;
-
-  /** The bars left before the drop, at the end of the countdown bar ("04"). */
-  private countdown(n: number, x: number, y: number, k: number): void {
-    if (this.shownDigit) this.shownDigit.visible = false;
-    if (n <= 0 || k <= 0.01) return;
-    let mesh = this.digits.get(n);
-    if (!mesh) {
-      mesh = textMesh(String(n).padStart(2, '0'), 'bold', 0.04, { px: 96, halo: 'none' });
-      mesh.material.toneMapped = false;
-      this.scene.add(mesh);
-      this.digits.set(n, mesh);
-    }
-    mesh.visible = true;
-    mesh.position.set(x, y + 0.02, 0);
-    mesh.material.color.copy(this.palette.signal);
-    mesh.material.opacity = 0.85 * k;
-    this.shownDigit = mesh;
   }
 
   private titleCard(t: number, shot: Shot, beat: number, vis: number, seg: (ax: number, ay: number, bx: number, by: number, w: number, c: THREE.Color, k: number) => void): void {
@@ -376,15 +347,15 @@ export class MgOverlay {
       this.card = { index: idx, label };
     }
     const x0 = -this.aspect + 0.12, y = 0.8;
-    const into = outExpo(clamp01(age / (beat * 0.75)));
+    const into = spring(age, Math.max(.32, beat*.92), this.soft ? 0 : .27);
     const out = clamp01((age - (life - beat)) / beat);
     const rule = 0.34 * into * (1 - out);
     const k = 0.55 * (1 - out) * vis;
     seg(x0, y - 0.045, x0 + rule, y - 0.045, 1.2, this.palette.signal, 0.9 * (1 - out));
     const label = this.card.label;
     label.visible = k > 0.01;
-    label.position.set(x0 + (1 - into) * -0.05, y, 0);
+    label.position.set(x0 + (1 - into) * -.085, y + .065*spring(out, 1), 0);
     label.material.color.copy(this.light ? this.palette.ink : this.palette.paper);
-    label.material.opacity = k * into;
+    label.material.opacity = k * clamp01(into);
   }
 }

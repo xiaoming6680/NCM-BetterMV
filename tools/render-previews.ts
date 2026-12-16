@@ -18,6 +18,8 @@ const SONG = Number(process.env.BMV_PREVIEW_SONG ?? 403710535);
 
 /** Each plate: the style it is drawn in, its camera, the section to show it in and how far into it (picked with --try). */
 const PLAN: Record<SceneId, { style: string; variants: string; in: SectionLabel; at: number }> = {
+  core: { style: 'pulse', variants: 'wide', in: 'drop', at: 0.26 },
+  rail: { style: 'pulse', variants: 'chase', in: 'drop', at: 0.26 },
   drive: { style: 'pulse', variants: 'push', in: 'drop', at: 0.15 },
   tunnel: { style: 'pulse', variants: 'rush', in: 'build', at: 0.15 },
   scope: { style: 'pulse', variants: 'wave', in: 'chorus', at: 0.15 },
@@ -57,6 +59,7 @@ const PLAN: Record<SceneId, { style: string; variants: string; in: SectionLabel;
   lanterns: { style: 'ballad', variants: 'shore', in: 'chorus', at: 0.6 },
   neon: { style: 'word', variants: 'walk', in: 'verse', at: 0.35 },
   // (These four were picked against BMV_PREVIEW_SONG=435278010.)
+  scatter: { style: 'word', variants: 'flat', in: 'verse', at: 0.7 },
   kinetic: { style: 'pulse', variants: 'flat', in: 'chorus', at: 0.35 },
   blackhole: { style: 'pulse', variants: 'edge', in: 'chorus', at: 0.15 },
   cubes: { style: 'pulse', variants: 'flow', in: 'chorus', at: 0.35 },
@@ -68,6 +71,7 @@ const LOOK_PLAN: Record<string, { plate: SceneId; style: string; variants: strin
   riso: { plate: 'ridges', style: 'pulse', variants: 'front', in: 'verse', at: 0.75 },
   hibit: { plate: 'tunnel', style: 'pulse', variants: 'rush', in: 'verse', at: 0.4 },
   ascii: { plate: 'relief', style: 'pulse', variants: 'crane', in: 'verse', at: 0.35 },
+  etch: { plate: 'city', style: 'pulse', variants: 'canyon', in: 'verse', at: 0.5 },
   vhs: { plate: 'vinyl', style: 'ballad', variants: 'top', in: 'verse', at: 0.5 },
 };
 

@@ -5,8 +5,10 @@
 // as it is sung and the translation typing itself out under it. The plate stands the block where its camera, flying
 // a path known in advance (a function of time), sees it all the while it is sung and comes up to it as it ends
 // (standAhead): the block stays where it was put, and the camera flies at it and past it as the next line comes up.
+import { wordFlight } from '../director/lyricMotion.ts';
+import { animateWord } from './wordEffects.ts';
 import * as THREE from 'three';
-import { textMesh, textPrimer, primer, hasCjk, inkPoints, type Face } from '../render/text.ts';
+import { lyricMesh as textMesh, textPrimer, primer, hasCjk, inkPoints, type Face } from '../render/text.ts';
 import type { LyricTrack, LineState } from '../director/lyrics.ts';
 import type { Music } from '../director/music.ts';
 import type { LyricLine } from '../types.ts';
@@ -237,7 +239,7 @@ function breaks(line: LyricLine): number[] {
  * rows that fit, then the split that keeps them nearest the same width, preferring to break where a phrase ends
  * (`cost`, see breaks).
  */
-function rows(w: number[], gap: number, maxW: number, cost: number[]): number[][] {
+export function lyricRows(w: number[], gap: number, maxW: number, line: LyricLine): number[][] {
   const n = w.length;
   const span = (a: number, b: number) => w.slice(a, b).reduce((s, x) => s + x, 0) + gap * (b - a - 1);
   const total = span(0, n);
@@ -245,6 +247,7 @@ function rows(w: number[], gap: number, maxW: number, cost: number[]): number[][
   // through `from` gave words that aren't there — the MV of 《GODS》 failed to build.)
   const count = Math.max(1, Math.min(3, n, Math.ceil(total / maxW - 0.04)));
   if (count === 1) return [Array.from({ length: n }, (_, i) => i)];
+  const cost = breaks(line);
   const target = total / count;
   // cost[k][i]: the first i words in k rows.
   const best = Array.from({ length: count + 1 }, () => new Array<number>(n + 1).fill(Infinity));
@@ -347,7 +350,7 @@ export class LyricBlocks {
     const maxW = o.maxW * Math.min(1, Math.max(0.42, this.aspect / (16 / 9)));
     const fit = Math.min(1, (maxW * em * 3) / Math.max(1e-3, total));
     if (fit < 1) { meshes.forEach(m => m.scale.setScalar(fit)); widths = widths.map(w => w * fit); }
-    const laid = rows(widths, gap * fit, maxW * em * fit, breaks(line));
+    const laid = lyricRows(widths, gap * fit, maxW * em * fit, line);
     const glyphs: Glyph[] = [];
     // Rows down from y = 0, each word on its row's baseline (a glyph's middle sits about 0.35 em above it). Written
     // voices set flush left, like a verse; neon ones centred, like a sign.
@@ -522,6 +525,9 @@ export class LyricBlocks {
       b.root.quaternion.identity();
       b.root.scale.setScalar(1);
       const shown = place(st, t, b.root, lyrics.leaveAt(st.index), b.size);
+      const drift = lyrics.motion(st, !neon);
+      b.root.translateX(drift.x * o.em * 8 * b.root.scale.x);
+      b.root.translateY(drift.y * o.em * 8 * b.root.scale.y);
       // Crumbling, the words go at once and the dust carries on; otherwise a leaving line lifts out of the way of the
       // next, by about its own height (a slow camera doesn't carry it off, and two blocks in one place read as neither).
       const crumbles = !!o.dust;
@@ -529,7 +535,9 @@ export class LyricBlocks {
       const fade = shown * (crumbles ? 1 - smooth(st.exit / 0.35) : 1 - st.exit);
       b.root.visible = fade > 0.002;
       if (!b.root.visible) continue;
-      const lift = crumbles ? 0 : snap(st.exit) * (b.size[1] * 0.6 + o.em * 0.5);
+      const lift = st.lift > st.exit ? drift.lift * (b.size[1] + o.em * 0.3)
+        : crumbles ? 0 : drift.lift * (b.size[1] * 0.6 + o.em * 0.5);
+      b.root.translateY(lift * b.root.scale.y);
       for (const g of b.glyphs) {
         const ws = st.words[g.word];
         const held = ws.word.end - ws.word.start;
@@ -564,9 +572,13 @@ export class LyricBlocks {
         s *= 1 + swell;
         const base = g.mesh.userData.baseScale ?? (g.mesh.userData.baseScale = g.mesh.scale.x);
         g.mesh.scale.setScalar(s * base);
-        g.mesh.position.set(g.x - ((s - 1) * g.w) / 2, g.y + lift, z);
+        const path = wordFlight(drift.cue, g.word, ws.age, st.exit);
+        const range = o.em * (neon ? 6 : 3.6);
+        g.mesh.position.set(g.x - ((s - 1) * g.w) / 2 + range*path.x, g.y + range*path.y, z);
+        g.mesh.rotation.z = path.turn * (neon ? .8 : .42);
         g.mesh.material.color.copy(this.color);
         g.mesh.material.opacity = opacity * fade;
+        animateWord(g.mesh, ws, o.onLight);
       }
       // The translation sits under the rows sung so far, easing down as each new row comes up (not under rows still
       // to come, with a gap where they will be).
@@ -577,7 +589,7 @@ export class LyricBlocks {
         const k = outExpo(clamp01((st.translationProgress - (i + 1) / n + 1 / n) * n * 1.5));
         g.mesh.visible = k > 0;
         if (!k) return;
-        g.mesh.position.set(g.x, g.y + up - (1 - k) * o.em * 0.12 + lift, 0);
+        g.mesh.position.set(g.x, g.y + up - (1 - k) * o.em * 0.12, 0);
         if (o.onLight) g.mesh.material.color.setRGB(1, 1, 1);
         else g.mesh.material.color.copy(paper).multiplyScalar(0.85);
         g.mesh.material.opacity = k * fade * 0.92;

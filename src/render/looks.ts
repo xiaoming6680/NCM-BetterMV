@@ -174,7 +174,7 @@ const vertexShader = /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Po
 
 const fragmentShader = /* glsl */ `
   uniform sampler2D tDiffuse, tLyr, tAtlas;
-  uniform float uRiso, uRisoPos, uHibit, uAscii, uCrt, uVhs, uSplit, uTime, uGlyphs, uGlyphAspect, uBox;
+  uniform float uRiso, uRisoPos, uHibit, uAscii, uCrt, uVhs, uEtch, uSplit, uTime, uGlyphs, uGlyphAspect, uBox;
   uniform vec3 uBoxInk;
   uniform vec2 uRes;
   uniform vec3 risoPaper, risoInk0, risoInk1, risoInk2, risoDeep, risoSecond;
@@ -309,6 +309,20 @@ const fragmentShader = /* glsl */ `
     }
     vec2 uv = glass;
     vec3 col = uHibit > 0.0 ? blockColour(uv) : textureLod(tDiffuse, uv, 0.0).rgb;
+    if (uEtch > 0.0) {
+      // Crosshatching in the cover's colours. Widen the hatching in shadows, save the highlights.
+      vec2 d = vec2(max(1.0, unit() * 1.6)) / uRes;
+      vec2 p = uv * uRes / max(0.72, unit());
+      float l = luma(col);
+      vec2 grad = vec2(luma(textureLod(tDiffuse, uv + vec2(d.x, 0.), 0.).rgb) - l,
+                       luma(textureLod(tDiffuse, uv + vec2(0., d.y), 0.).rgb) - l);
+      float a = abs(fract((p.x + p.y * 1.6) / 12.0 + 0.55 * l) - 0.5);
+      float b = abs(fract((p.x - p.y * 1.3) / 14.0 - 0.35 * l) - 0.5);
+      float hatch = smoothstep(l * 0.36, l * 0.36 + 0.14, a);
+      hatch += (1.0 - smoothstep(0.12, 0.42, l)) * smoothstep(0.21, 0.37, b);
+      vec3 printCol = (col * 1.22 + 0.045) * (1.0 - 0.43 * hatch);
+      col = mix(col, printCol * (1.0 - 0.8 * smoothstep(0.045, 0.24, length(grad))), uEtch);
+    }
     if (uVhs > 0.0) col = mix(col, vhs(uv), uVhs);
     if (uAscii > 0.0) col = mix(col, ascii(uv), uAscii);
     if (uRiso > 0.0) col = mix(col, riso(glass), uRiso);
@@ -365,7 +379,7 @@ const fragmentShader = /* glsl */ `
   }`;
 
 /** The look settings a frame carries (Fx), 0..1 each; the riso inks and the glyphs are per song. */
-export interface LookFx { riso: number; risoPositive: number; hibit: number; ascii: number; crt: number; vhs: number; letterbox: number }
+export interface LookFx { riso: number; risoPositive: number; hibit: number; ascii: number; crt: number; vhs: number; etch: number; letterbox: number }
 
 export class LookPass extends Pass {
   private quad: FullScreenQuad;
@@ -379,7 +393,7 @@ export class LookPass extends Pass {
       vertexShader, fragmentShader, depthTest: false, depthWrite: false,
       uniforms: {
         tDiffuse: { value: null }, tLyr: { value: null }, tAtlas: { value: null },
-        uRiso: { value: 0 }, uRisoPos: { value: 0 }, uHibit: { value: 0 }, uAscii: { value: 0 }, uCrt: { value: 0 }, uVhs: { value: 0 }, uSplit: { value: 0 }, uTime: { value: 0 },
+        uRiso: { value: 0 }, uRisoPos: { value: 0 }, uHibit: { value: 0 }, uAscii: { value: 0 }, uCrt: { value: 0 }, uVhs: { value: 0 }, uEtch: { value: 0 }, uSplit: { value: 0 }, uTime: { value: 0 },
         uGlyphs: { value: 2 }, uGlyphAspect: { value: 1 }, uRes: { value: new THREE.Vector2(1920, 1080) },
         risoPaper: { value: new THREE.Vector3(1, 1, 1) }, risoDeep: { value: new THREE.Vector3() }, risoSecond: { value: new THREE.Vector3() }, risoInk0: { value: new THREE.Vector3() }, risoInk1: { value: new THREE.Vector3() }, risoInk2: { value: new THREE.Vector3() },
         risoM: { value: new THREE.Matrix3() }, risoN: { value: 0 },
@@ -428,6 +442,7 @@ export class LookPass extends Pass {
     u.uAscii.value = this.atlas ? fx.ascii : 0;
     u.uCrt.value = fx.crt;
     u.uVhs.value = fx.vhs;
+    u.uEtch.value = fx.etch;
     u.uBox.value = 0.128 * fx.letterbox;
     u.uTime.value = t;
     u.uSplit.value = lyr ? 1 : 0;

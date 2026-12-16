@@ -2,8 +2,11 @@
 // With `accelerate`, cuts speed up towards a louder section (bars → single bars → every beat); consecutive
 // shots never reuse a camera.
 import * as THREE from 'three';
+import { sceneHints, placeMotifs, type DirectionInput } from './direction.ts';
+import { rapidCuts, rapidShots } from './rapid.ts';
+import { stageReveal } from './reveal.ts';
 import type { Music } from './music.ts';
-import type { LyricTrack } from './lyrics.ts';
+import { LyricTrack } from './lyrics.ts';
 import type { FrameCtx, LookId, MvScene, SceneId, Shot } from '../scenes/types.ts';
 export type { LookId } from '../scenes/types.ts';
 import { clamp01, outExpo, punch, rng, smooth } from '../scenes/types.ts';
@@ -26,8 +29,23 @@ import { findPushes, findStops, plateTime, stopAt, type Push, type Stop } from '
  * last four bars a shot each, its last two cut on every beat (those only change the camera, see planShots).
  */
 export function cutTimes(music: Music, style: Style, section: Section, next: Section | undefined): { cuts: number[]; rush: number } {
-  const beats = Array.from(music.beats).filter(b => b > section.start + 0.05 && b < section.end - 0.05);
-  const downs = Array.from(music.downbeats).filter(d => d > section.start + 0.05 && d < section.end - 0.05);
+  // Some analyses have a half-time pulse and a reliable double-time tempo.
+  // Subdivide only for camera scheduling, leaving drum and downbeat events intact.
+  const inside = (t: number) => t > section.start + .05 && t < section.end - .05;
+  const beats: number[] = [], downs: number[] = [];
+  const double = Math.abs(music.visual.scale - 2) < .05;
+  for (let i = Math.max(0, lastIndex(music.beats, section.start)); i < music.beats.length; i++) {
+    const t = music.beats[i];
+    if (t >= section.end) break;
+    if (inside(t)) {
+      beats.push(t);
+      if (music.a.beatInBar[i] === 0 || (double && music.meterAt(t) === 4 && music.a.beatInBar[i] === 2)) downs.push(t);
+    }
+    if (double && i + 1 < music.beats.length) {
+      const mid = (t + music.beats[i + 1]) / 2;
+      if (inside(mid)) beats.push(mid);
+    }
+  }
   const cuts = [section.start];
   const per = style.baseBars(section);
   const hero = style.heroBars?.(section) ?? per;
@@ -38,7 +56,7 @@ export function cutTimes(music: Music, style: Style, section: Section, next: Sec
   // on a drum: in a syncopated song the grid's downbeat often has none.
   const barHits = Accents.of(music).barHits();
   const onHit = (d: number) => {
-    const beat = 60 / Math.max(40, music.at(d).bpm), i = lastIndex(barHits, d + 0.5 * beat);
+    const beat = music.visual.beatDuration(d), i = lastIndex(barHits, d + 0.5 * beat);
     return i >= 0 && barHits[i] >= d - 0.4 * beat && barHits[i] > section.start + 0.12 && barHits[i] < section.end - 0.12 ? barHits[i] : d;
   };
   for (let i = 0; i < downs.length; i++) {
@@ -62,7 +80,7 @@ const TAKE_TURNS = new Set(['verse', 'chorus', 'break', 'bridge', 'drop']);
  * between are not made). Kinetic type sets each sung line in a layout of its own and needs the time to play it out
  * (the user: “给部分场景的播放时间加长一些，比如叠字”).
  */
-const LINGER: Partial<Record<SceneId, number>> = { kinetic: 2 };
+const LINGER: Partial<Record<SceneId, number>> = { kinetic: 2, scatter: 2 };
 
 /**
  * The plates a section may use once the ones the user turned off (the settings page) are taken out. A section left
@@ -74,7 +92,7 @@ function allowed(pool: Plate[], off: ReadonlySet<string>, sections: Section[], i
   const left = keep(pool);
   if (left.length || !off.size) return left;
   const spare = new Map<SceneId, Plate>();
-  const others = Object.values(STYLES).filter(s => s !== style);
+  const others = Object.values(STYLES).filter(s => s.id !== style.id);
   for (const from of [style, ...others]) {
     for (const s of from === style ? sections : SECTION_LABELS.map(label => ({ ...sections[0], label }))) {
       for (const p of keep(from.pool(s, song))) if (!spare.has(p.scene)) spare.set(p.scene, p);
@@ -87,7 +105,8 @@ function allowed(pool: Plate[], off: ReadonlySet<string>, sections: Section[], i
 }
 
 /** `off`: plates the user turned off in the settings (the armillary's and the opening's own shots included). */
-export function planShots(music: Music, style: Style, songSeed: number, song: SongTraits, off: ReadonlySet<string> = new Set()): Shot[] {
+export function planShots(music: Music, style: Style, songSeed: number, song: SongTraits, off: ReadonlySet<string> = new Set(), direction?: DirectionInput): Shot[] {
+  const hints = direction && sceneHints(music, style.id, direction);
   const shots: Shot[] = [];
   const sections = music.a.sections;
   let prevScene = '', prevVariant = '';
@@ -96,8 +115,24 @@ export function planShots(music: Music, style: Style, songSeed: number, song: So
   const barLen = (t: number) => music.barDuration(t);
   /** Shots that only change the camera, cut short at the end of a build (joinRuns). */
   const rushed = new Set<Shot>();
+  const setups = new Map<Shot, Shot>();
   sections.forEach((section, sectionIndex) => {
     const pool = allowed(style.pool(section, song), off, sections, sectionIndex, style, song);
+    const fast = rapidCuts(music, style, section);
+    if (fast) {
+      const sequence = rapidShots(fast, section, sectionIndex, songSeed >>> 0, pool, off);
+      if (hints) {
+        const alternate = rapidShots(fast, section, sectionIndex, songSeed >>> 0, pool, off, hints.get(section));
+        sequence.forEach((sh, i) => setups.set(sh, alternate[i]));
+      }
+      if (sequence.length) {
+        for (const sh of sequence) { shots.push(sh); rushed.add(sh); }
+        const last = sequence[sequence.length - 1];
+        prevScene = last.scene;
+        prevVariant = last.variant;
+        return;
+      }
+    }
     const { cuts, rush } = cutTimes(music, style, section, sections[sectionIndex + 1]);
     const random = rng((songSeed ^ (sectionIndex * 2654435761)) >>> 0);
     // Verses, choruses, breaks, bridges and drops take turns opening on their first two plates (the drop's push tunnel
@@ -146,12 +181,21 @@ export function planShots(music: Music, style: Style, songSeed: number, song: So
     }
   });
   joinRuns(shots, rushed);
+  // Choose the cameras after the original edit has merged short cuts. In particular
+  // an automatic entrance must not change the next section's seed or lingering time.
+  for (const sh of shots) {
+    const setup = setups.get(sh);
+    if (setup) { sh.scene = setup.scene; sh.variant = setup.variant; }
+  }
   // Most plays end on the canvas rising over the cover this song has painted; the others on the armillary closing up
   // (under ink the canvas is a brush writing the cover on rice paper, and there is no armillary).
   const finale = !off.has('canvas') && rng((songSeed ^ 0xf1a1e) >>> 0)() < 0.6;
   if (!off.has('crystal')) placeArmillary(shots, music, style, songSeed, !finale);
   if (finale) placeFinale(shots, music, songSeed);
-  return off.has('cards') ? shots : placeOpening(shots, music, songSeed);
+  const plan = off.has('cards') ? shots : placeOpening(shots, music, songSeed);
+  if (hints) placeMotifs(plan, hints);
+  if (hints && style.id === 'pulse') stageReveal(plan, music, off, hints);
+  return plan;
 }
 
 /**
@@ -345,9 +389,9 @@ export function planLooks(sections: Section[], style: Style, songSeed: number, o
     let options: LookId[] = [], chance = 0;
     switch (s.label) {
       case 'intro': options = ['hibit', 'ascii', 'vhs']; chance = i === 0 ? 0.45 : 0; break;
-      case 'verse': options = ['riso', 'hibit']; chance = nth >= 1 ? 0.85 : 0; break;
+      case 'verse': options = ['riso', 'hibit', 'etch']; chance = nth >= 1 ? 0.85 : 0; break;
       case 'chorus': options = ['hibit', 'riso']; chance = nth >= 1 ? 0.6 : 0; break;
-      case 'bridge': case 'break': options = ['ascii', 'riso', 'vhs']; chance = 0.85; break;
+      case 'bridge': case 'break': options = ['ascii', 'riso', 'vhs', 'etch']; chance = 0.85; break;
       case 'build': case 'pre': options = ['ascii']; chance = nth >= 1 ? 0.5 : 0; break;
       case 'outro': options = ['riso', 'vhs']; chance = 0.35; break;
     }
@@ -396,13 +440,13 @@ const { zoom, spin, whip } = TransitionKind;
  * plates spin on, flat pages whip across.
  */
 const MOTION: Record<SceneId, TransitionKind[]> = {
-  tunnel: [zoom], drive: [zoom], relief: [zoom], bokeh: [zoom], particles: [zoom, spin],
+  core: [spin, zoom], rail: [zoom, whip], tunnel: [zoom], drive: [zoom], relief: [zoom], bokeh: [zoom], particles: [zoom, spin],
   kaleido: [spin], rings: [spin], shatter: [spin, zoom], flip: [whip, spin],
   poster: [whip], halftone: [whip, zoom], ridges: [whip, zoom], diorama: [whip, zoom], ink: [TransitionKind.ink],
   crystal: [zoom, spin], cards: [zoom], debug: [whip, zoom], scope: [zoom, whip], subdivide: [spin, zoom], align: [whip, spin],
   vinyl: [spin, zoom], clouds: [zoom], city: [zoom], aurora: [zoom], canvas: [zoom], pillars: [spin, zoom],
   ripple: [spin, zoom], channel: [zoom], orb: [spin, zoom],
-  menger: [zoom], sierpinski: [zoom], cantor: [zoom], papercut: [spin, zoom], rain: [TransitionKind.matte, zoom], lanterns: [zoom], neon: [zoom, whip], kinetic: [whip], blackhole: [spin, zoom], cubes: [zoom, spin], dots: [whip, zoom],
+  menger: [zoom], sierpinski: [zoom], cantor: [zoom], papercut: [spin, zoom], rain: [TransitionKind.matte, zoom], lanterns: [zoom], neon: [zoom, whip], kinetic: [whip], scatter: [whip], blackhole: [spin, zoom], cubes: [zoom, spin], dots: [whip, zoom],
 };
 const SOFT: TransitionKind[] = [zoom, TransitionKind.matte, TransitionKind.iris, spin];
 
@@ -418,6 +462,7 @@ export class Director {
   private cuts: Cut[];
   readonly overlay: MgOverlay;
   /** The song's armillary as the overlay's badge (its notation goes on the HUD). */
+  private readonly noWords = new LyricTrack([]);
   readonly sigil: Armillary | null;
   constructor(
     readonly style: Style,
@@ -495,7 +540,7 @@ export class Director {
       const cut: Cut = { kind: 0, pre: 0, post: 0, center: [0.5, 0.5], angle: 0, amount: ballad ? 0.45 : 1, whip: [0, 0] };
       const prev = this.shots[i - 1];
       out.push(cut);
-      if (!prev) return;
+      if (!prev || (shot.rapid && prev.section === shot.section) || (shot.scene === 'rail' && shot.variant === 'release')) return;
       const hurried = prev.end - prev.start < this.music.barDuration(prev.start) * 0.9;
       if (prev.scene === shot.scene) {
         // (The speeding-up cuts of a build stay hard: a whip on every beat would blur them into mush.)
@@ -583,15 +628,15 @@ export class Director {
     const fx = Object.assign(defaultFx(), base);
     fx.cut = shot.start;
     const since = t - shot.start;
-    const beat = 60 / Math.max(40, this.music.at(t).bpm);
+    const beat = this.music.visual.beatDuration(t);
     const next = this.music.a.sections[shot.sectionIndex + 1];
     // (A push on through into the drop — the armillary's bullet time, the tunnel's whip — takes the blackout's place.)
     const pushOn = !!following && following.section !== shot.section && this.cuts[i + 1].kind === zoom;
-    const beforeDrop = tr.dropPunch && next && next.label === 'drop' && next.start - t < beat * 0.5 && shot.scene !== 'crystal' && !pushOn;
+    const beforeDrop = tr.dropPunch && next && next.label === 'drop' && next.start - t < beat * 0.5 && shot.scene !== 'crystal' && shot.variant !== 'fold' && !pushOn;
     const cut = this.cuts[i];
 
-    if (this.pure) {
-      // (Nothing at the cuts.)
+    if (this.pure || (shot.scene === 'rail' && shot.variant === 'release')) {
+      // The reveal has its own fast dolly. Another impact zoom would bury its first beat.
     } else if (prev && prev.section !== shot.section && shot.section.energy > prev.section.energy + 0.1) {
       const jump = Math.min(1, (shot.section.energy - prev.section.energy) * 2.2);
       // (The user: “有些时候的闪光效果太重了” — a lift of light, not a white-out.)
@@ -599,7 +644,7 @@ export class Director {
       // entry: a change of colour and shape, not of light.
       if (tr.flash && jump > 0.3 && since < 0.05) { fx.impact = 1; fx.impactInvert = shot.sectionIndex % 2; }
       if (tr.dropPunch && shot.section.label === 'drop') fx.zoom = Math.exp(-since / 0.35) * 0.9;
-    } else if (tr.glitch && prev && shot.section.energy > 0.55 && since < 0.12 && !cut.kind && !(shot.run && shot.run.start < shot.start)) {
+    } else if (!shot.rapid && tr.glitch && prev && shot.section.energy > 0.55 && since < 0.12 && !cut.kind && !(shot.run && shot.run.start < shot.start)) {
       // (Not on the cuts inside a run: a glitch on every beat is a twitch of its own.)
       fx.glitch = Math.exp(-since / 0.045) * (0.5 + shot.section.energy * 0.5);
     }
@@ -615,7 +660,12 @@ export class Director {
     const own = timed(shot);
     // (Through a time stop the plate's time stands, then catches up — while the shot it began in is on screen.)
     const pt = this.plateTime(t, shot);
-    const ctx: FrameCtx = { t: pt, dt, music: this.music, lyrics: this.lyrics, palette: this.palette, shot: own, shotT: pt - own.start, aspect, fx };
+    let first = i;
+    while (first > 0 && this.shots[first - 1].scene === shot.scene) first--;
+    // Foreground text belongs to the whole sequence. A camera cut does not discard the last syllable.
+    const foreground = this.overlay.musicLayer?.ownsLyrics(shot);
+    this.lyrics.sceneStart = foreground ? shot.section.start : this.shots[first].start;
+    const ctx: FrameCtx = { t: pt, dt, music: this.music, lyrics: foreground ? this.noWords : this.lyrics, palette: this.palette, shot: own, shotT: pt - own.start, aspect, fx };
     scene.update(ctx);
 
     // Both shots keep moving under a transition; only the one on screen (the shot at t) sets the post effects and
@@ -641,7 +691,7 @@ export class Director {
     }
 
     // Dips to ink around cuts: full at section changes, half inside a section — unless a transition joins them.
-    if (tr.dip > 0) {
+    if (tr.dip > 0 && shot.variant !== 'fold' && shot.variant !== 'release') {
       const depth = (a: Shot | undefined, b: Shot | undefined, c: Cut | undefined) => (!a || !b ? 0 : a.section !== b.section ? 1 : c && c.kind ? 0 : 0.55);
       const outOf = following ? depth(shot, following, this.cuts[i + 1]) * (1 - smooth((following.start - t) / tr.dip)) : 0;
       const into = depth(prev, shot, cut) * (1 - smooth(since / tr.dip));
@@ -731,6 +781,7 @@ export class Director {
     if (!look || shot.scene === 'cards' || shot.scene === 'crystal' || shot.scene === 'canvas') return;
     if (look === 'riso') { fx.riso = 1; fx.bloom *= 0.5; }
     else if (look === 'hibit') { fx.hibit = 1; }
+    else if (look === 'etch') { fx.etch = 1; }
     else if (look === 'vhs') { fx.vhs = 1; }
     else { fx.crt = 1; if (!NO_CHARACTERS.has(shot.scene)) fx.ascii = 1; }
     fx.echo = Math.min(fx.echo, look === 'hibit' ? 0.5 : 0);
@@ -773,7 +824,7 @@ export class Director {
         const into = this.shots.findIndex(s => Math.abs(s.start - sec.start) < 0.05);
         const pushedIn = into > 0 && this.cuts[into].kind === zoom;
         const sungOver = this.lyrics.visible(sec.start + beat * 0.5).some(s => s.exit < 0.5);
-        if (intoSec < beat && !pushedIn && !sungOver) fx.pixel = Math.max(fx.pixel, 48 * Math.pow(1 - intoSec / beat, 2));
+        if (!shot.rapid && intoSec < beat && !pushedIn && !sungOver) fx.pixel = Math.max(fx.pixel, 48 * Math.pow(1 - intoSec / beat, 2));
         // A quarter negative on the first strong snare of each four-bar phrase, in the second half (once, not a strobe;
         // half a negative turned the whole frame flat grey for a few frames).
         if (intoSec > (sec.end - sec.start) / 2) {
@@ -785,7 +836,7 @@ export class Director {
         break;
       }
       case 'build': case 'pre': {
-        if (next && next.energy > sec.energy + 0.08 && sec.end - t < m.barDuration(t) && shot.scene !== 'crystal') {
+        if (next && next.energy > sec.energy + 0.08 && sec.end - t < m.barDuration(t) && shot.scene !== 'crystal' && shot.variant !== 'fold') {
           const eighth = info.pos * 2 - Math.floor(info.pos * 2);
           fx.exposure *= 1 + 0.1 * Math.cos(eighth * Math.PI * 2);
           fx.scan = Math.max(fx.scan, 0.3);

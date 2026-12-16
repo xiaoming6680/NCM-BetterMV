@@ -84,15 +84,17 @@ vec4 disk(vec3 p, vec3 rd) {
   vec3 v = normalize(vec3(-p.z, 0.0, p.x));
   float dop = clamp(1.0 + 0.5 * dot(v, -rd), 0.3, 1.6);
   lit *= dop * dop * dop;
-  float alpha = clamp(lit * 1.4, 0.0, 0.92) * smoothstep(1.0, 0.85, x);
-  return vec4(col * lit * 0.95, alpha);
+  float alpha = clamp(lit * 1.4, 0.0, 0.92) * (1. - smoothstep(.85, 1., x));
+  // Preserve the flow texture and separate the approaching and receding limbs.
+  col *= mix(vec3(1.,.70,.46), vec3(.62,.86,1.), smoothstep(.64,1.41,dop));
+  return vec4(col * lit * .99 / (1. + .21 * lit), alpha);
 }
 
 vec3 sky(vec3 d) {
   vec3 q = d * 160.0, c = floor(q);
-  float h = hash3(c), s = smoothstep(0.988, 1.0, h) * smoothstep(0.42, 0.0, length(fract(q) - 0.5));
-  float band = fbm(vec2(atan(d.z, d.x) * 2.0, d.y * 6.0)) * smoothstep(0.5, 0.0, abs(d.y + 0.15));
-  return SKY + COOL * band * 0.035 + vec3(s) * (0.4 + 0.6 * hash3(c + 7.0));
+  float h = hash3(c), s = smoothstep(0.988, 1.0, h) * (1. - smoothstep(0., .42, length(fract(q) - .5)));
+  float band = fbm(vec2(atan(d.z, d.x) * 2.0, d.y * 6.0)) * (1. - smoothstep(0., .5, abs(d.y + .15)));
+  return SKY + mix(COOL, vec3(.16,.34,.72), .4) * band * .082 + vec3(s) * (0.4 + 0.6 * hash3(c + 7.0));
 }
 
 void main() {
@@ -218,12 +220,12 @@ export class BlackHole implements MvScene {
   private pose(t: number, shot: Shot): void {
     const random = rng(shot.seed);
     const side = random() < 0.5 ? -1 : 1, phase = random() * 6.28;
-    const k = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start));
+    const k = this.init.music.visual.progress(t, shot.start, shot.end);
     let r: number, el: number;
     if (shot.variant === 'top') { r = 34 - 3 * k; el = 1.05; }
     else if (shot.variant === 'tilt') { r = 27 - 2.5 * k; el = 0.32 + 0.04 * Math.sin(t * 0.2); }
     else { r = 25 - 2.5 * k; el = 0.075 + 0.02 * Math.sin(t * 0.17); }
-    const az = phase + side * t * 0.035;
+    const az = phase + side * this.init.music.visual.seconds(t) * 0.035;
     const cam = this.camera;
     cam.position.set(Math.sin(az) * Math.cos(el) * r, Math.sin(el) * r, Math.cos(az) * Math.cos(el) * r);
     // (Seen from the side, the hole sits in the upper part of the frame and the ring of words in the lower third.)

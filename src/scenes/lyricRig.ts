@@ -5,13 +5,16 @@
 //   poem    — serif in a narrow column to one side, each word fading up slowly; for ballads
 // By default a line rides the lens. In world mode (`place`) each line is a card left in the scene where the plate
 // puts it, laid out in `frame` (world units), so the camera moves past it (src/scenes/lyricSpace.ts has the rest).
+import { animateWord } from './wordEffects.ts';
 import * as THREE from 'three';
-import { textMesh, textPrimer, hasCjk, VERTICAL_STEP, type Face } from '../render/text.ts';
+import { lyricMesh as textMesh, textPrimer, hasCjk, VERTICAL_STEP, type Face } from '../render/text.ts';
 import { norm, type LyricTrack, type LineState, type WordState } from '../director/lyrics.ts';
 import type { LyricWord } from '../types.ts';
 import { tokenize } from '../lyrics/parse.ts';
 import type { Palette } from '../render/palette.ts';
-import { clamp01, narrowness, outBack, outExpo, rng, snap } from './types.ts';
+import { wordFlight } from '../director/lyricMotion.ts';
+import { spring } from '../director/spring.ts';
+import { clamp01, narrowness, outExpo } from './types.ts';
 
 export type RigStyle = 'hook' | 'caption' | 'poem';
 export type Align = 'left' | 'center' | 'right';
@@ -20,7 +23,6 @@ interface Glyph {
   mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   x: number;
   y: number;
-  spin: number;
 }
 
 interface Built {
@@ -29,6 +31,7 @@ interface Built {
   vh: number;
   vw: number;
   root: THREE.Group;
+  rise?: number;
   words: Glyph[];
   trans: Glyph[];
   /** Hook and caption: the words sharing the last word's row, the width the row may still grow by, the em height. */
@@ -175,7 +178,7 @@ export class LyricRig {
   }
 
   /** Lay out rows of meshes; returns glyphs with their x/y. */
-  private rows(meshes: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>[], gap: number, maxW: number, lineH: number, top: number, align: Align, anchorX: number, random: () => number): Glyph[] {
+  private rows(meshes: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>[], gap: number, maxW: number, lineH: number, top: number, align: Align, anchorX: number): Glyph[] {
     const widths = meshes.map(m => m.userData.width as number);
     const rows: number[][] = [[]];
     let acc = 0;
@@ -189,7 +192,7 @@ export class LyricRig {
       const rowW = row.reduce((a, i) => a + widths[i], 0) + gap * (row.length - 1);
       let x = align === 'left' ? anchorX : align === 'right' ? anchorX - rowW : anchorX - rowW / 2;
       for (const i of row) {
-        out[i] = { mesh: meshes[i], x, y: top - r * lineH, spin: (random() - 0.5) * 0.6 };
+        out[i] = { mesh: meshes[i], x, y: top - r * lineH };
         x += widths[i] + gap;
       }
     });
@@ -230,7 +233,7 @@ export class LyricRig {
         if (latin) mesh.rotation.z = -Math.PI / 2;
         const len = latin ? (mesh.userData.width as number) + step * 0.3 : step * Array.from(text).length;
         if (y < top && y - len < floor) { col++; y = top; }
-        const g = { mesh, x: x0 - col * colGap, y: y - len / 2, spin: 0 };
+        const g = { mesh, x: x0 - col * colGap, y: y - len / 2 };
         place(g);
         words[i] = g;
         y -= len;
@@ -242,7 +245,7 @@ export class LyricRig {
         for (const ch of Array.from(line.translation.replace(/\s+/g, ''))) {
           if (/[，。、！？；：,.!?;:"“”'‘’（）()]/.test(ch)) { ty -= th * 0.5; continue; }
           const mesh = textMesh(ch, this.faces?.trans ?? 'serifLight', th, { center: true, px: 96, halo });
-          const g = { mesh, x: tx, y: ty, spin: 0 };
+          const g = { mesh, x: tx, y: ty };
           place(g);
           trans.push(g);
           ty -= th * 1.12;
@@ -257,7 +260,7 @@ export class LyricRig {
       const h = vh * 0.04 * Math.min(1, Math.sqrt((4 * maxW) / Math.max(1e-3, approx))), gap = h * 0.28, lineH = h * 1.3;
       const meshes = line.words.map(w => textMesh(w.text, this.faces?.main ?? 'serif', h, { px: 160, halo }));
       const anchor = left ? -vw * 0.47 : vw * 0.47;
-      this.rows(meshes, gap, maxW, lineH, vh * 0.14, left ? 'left' : 'right', anchor, () => 0.5).forEach((g, i) => { words[i] = g; place(g); });
+      this.rows(meshes, gap, maxW, lineH, vh * 0.14, left ? 'left' : 'right', anchor).forEach((g, i) => { words[i] = g; place(g); });
       if (this.show.translation && line.translation) {
         const th = vh * 0.026;
         const bottom = Math.min(...words.filter(Boolean).map(w => w.y));
@@ -294,7 +297,7 @@ export class LyricRig {
       let x = align === 'left' ? anchorX : align === 'right' ? anchorX - rowW : anchorX - rowW / 2;
       for (const i of row) {
         const mesh = meshes[i];
-        if (mesh) out.push({ mesh, x, y: y - r * th * 1.3, spin: 0 });
+        if (mesh) out.push({ mesh, x, y: y - r * th * 1.3 });
         x += widths[i];
       }
     });
@@ -318,7 +321,7 @@ export class LyricRig {
       box.union(one.copy(g.mesh.geometry.boundingBox!).applyMatrix4(g.mesh.matrix));
     }
     const w = box.max.x - box.min.x, h = box.max.y - box.min.y;
-    const s = Math.min(1, vw / w, (vh * 0.94) / h);
+    const s = Math.min(1, (vw * .92) / w, (vh * .9) / h);
     const lens = !this.place;
     // About the middle of the frame riding the lens (the line keeps its place in it), about its own middle as a card.
     const px = lens ? 0 : (box.min.x + box.max.x) / 2, py = lens ? 0 : (box.min.y + box.max.y) / 2;
@@ -334,8 +337,8 @@ export class LyricRig {
     }
     if (!lens) return;
     const x0 = px + (box.min.x - px) * s, x1 = px + (box.max.x - px) * s, y0 = py + (box.min.y - py) * s, y1 = py + (box.max.y - py) * s;
-    const dx = x0 < -vw / 2 ? -vw / 2 - x0 : x1 > vw / 2 ? vw / 2 - x1 : 0;
-    const dy = y0 < -vh * 0.47 ? -vh * 0.47 - y0 : y1 > vh * 0.47 ? vh * 0.47 - y1 : 0;
+    const dx = x0 < -vw * .46 ? -vw * .46 - x0 : x1 > vw * .46 ? vw * .46 - x1 : 0;
+    const dy = y0 < -vh * .45 ? -vh * .45 - y0 : y1 > vh * .45 ? vh * .45 - y1 : 0;
     if (dx || dy) for (const g of all) { g.x += dx; g.y += dy; }
   }
 
@@ -346,7 +349,6 @@ export class LyricRig {
     const line = state.line;
     const root = new THREE.Group();
     const cjk = hasCjk(line.text);
-    const random = rng(state.index * 977 + 13);
     const align: Align = 'center';
     const anchorX = 0; // hook and caption lines are centred
     // A narrow frame (a portrait one) is no taller than a wide one at the same height, only narrower: the type is set
@@ -372,7 +374,7 @@ export class LyricRig {
       const lineH = h * (cjk ? 1.34 : 1.16);
       const rowsNeeded = Math.max(1, Math.ceil(Math.min(total, maxW * most) / maxW));
       const top = this.style === 'hook' ? (lineH * (rowsNeeded - 1)) / 2 : -vh * 0.3 + lineH * (rowsNeeded - 1);
-      words = this.rows(probe, gapOf(h), maxW, lineH, top, align, anchorX, random);
+      words = this.rows(probe, gapOf(h), maxW, lineH, top, align, anchorX);
       words.forEach(place);
       const last = words[words.length - 1];
       if (last) {
@@ -436,6 +438,12 @@ export class LyricRig {
         b.scrim?.position.set(b.scrim.position.x - c.x, b.scrim.position.y - c.y, b.scrim.position.z);
       }
     }
+    const rows = b.words.filter(Boolean).map(w => w.y);
+    const unit = this.frame ? b.vh / REF_VH : 1;
+    const rise = rows.length ? Math.max(...rows) - Math.min(...rows) + 1.32*unit : unit;
+    // Vertical columns already occupy much of the image. Don't throw the
+    // top characters out of frame as the following column starts.
+    b.rise = this.style === 'poem' ? Math.min(.105*b.vh, rise) : rise;
     this.group.add(b.root);
     return b;
   }
@@ -464,10 +472,10 @@ export class LyricRig {
     const { vh, vw } = this.visible(camera, aspect);
     for (const b of Array.from(this.built.values())) if (!keep.has(b.index) || Math.abs(b.vh - vh) > vh * 0.01 || Math.abs(b.vw - vw) > vw * 0.01) this.drop(b);
     this.hooks ??= lyrics.hooks();
-    for (const state of states) this.updateLine(state, camera, aspect, energy, t);
+    for (const state of states) this.updateLine(state, camera, aspect, energy, t, lyrics);
   }
 
-  private updateLine(state: LineState, camera: THREE.PerspectiveCamera, aspect: number, energy: number, t: number): void {
+  private updateLine(state: LineState, camera: THREE.PerspectiveCamera, aspect: number, energy: number, t: number, lyrics: LyricTrack): void {
     const b = this.built.get(state.index) ?? this.built.set(state.index, this.build(state, camera, aspect)).get(state.index)!;
     let fade = 1;
     if (this.place) {
@@ -486,9 +494,13 @@ export class LyricRig {
     const exit = state.exit;
     // In a hook line (one that repeats), the last word gets its moment: it swells when it is sung.
     const hookLine = style === 'hook' && !!this.hooks && this.hooks.has(norm(state.line.text));
-    // How far a leaving line moves up: about the height of the block it occupies.
-    const ys = b.words.filter(Boolean).map(w => w.y);
-    const rise = ys.length ? Math.max(...ys) - Math.min(...ys) + (b.words.find(Boolean)?.mesh.userData.width ? 1.2 : 1) * 1.1 * unit : unit;
+    // Move the whole card in its local plane. This keeps the shadow and the
+    // translation attached even when the scene sets the card at an angle.
+    const motion = lyrics.motion(state, style === 'poem');
+    const gain = this.place && this.depthTest ? .48 : 1;
+    b.root.translateX(motion.x * Math.min(b.vw, b.vh) * b.root.scale.x * gain);
+    b.root.translateY((motion.y * b.vh * gain + motion.lift * (b.rise ?? 0)) * b.root.scale.y);
+    const range = gain * (style === 'poem' ? .38 : style === 'caption' ? .66 : 1);
     const lastWord = state.words.length - 1;
     // The last word of a hook line swells as it is sung. It grows rightwards while its row slides left by half as
     // much, so the row stays centred and the word never runs over the one before it; a long word swells less.
@@ -497,7 +509,7 @@ export class LyricRig {
     if (hookLine && b.lastRow && lastState && lastGlyph) {
       const w = lastGlyph.mesh.userData.width as number;
       const most = Math.min(0.32, b.lastRow.room / w, (b.lastRow.h * 2.4) / w);
-      lastSwell = most * outBack(clamp01(lastState.age / 0.28));
+      lastSwell = most * spring(lastState.age, .34, .25);
       push = (w * lastSwell) / 2;
     }
     const c = new THREE.Color();
@@ -507,6 +519,9 @@ export class LyricRig {
       const look = paintWord(ws, i, style, this.palette, energy, exit, c, this.onLight);
       g.mesh.visible = !!look;
       if (!look) return;
+      const path = wordFlight(motion.cue, i, ws.age, exit);
+      const dx = path.x * Math.min(b.vw, b.vh) * range, dy = path.y * b.vh * range;
+      g.mesh.rotation.z = path.turn * range;
       const k = look.k;
       const swell = i === lastWord ? lastSwell : 0;
       const s = (style === 'hook' ? 1 + (1 - k) * 0.4 : style === 'poem' ? 1 + (1 - k) * 0.05 : 1) * (1 + swell);
@@ -514,18 +529,16 @@ export class LyricRig {
       g.mesh.scale.setScalar(s * base);
       g.mesh.material.color.copy(c);
       g.mesh.material.opacity = look.opacity * fade;
-      // A leaving line rises out of the way of the entering one.
-      const away = snap(exit) * rise;
+      animateWord(g.mesh, ws, this.onLight);
       if (style === 'poem') {
-        // Quiet: settles in from a touch above and warms slightly while sung; leaves by fading upwards.
-        g.mesh.position.set(g.x, g.y + (1 - k) * 0.1 * unit + away, 0);
+        // Quiet: settles in from below and warms slightly while sung.
+        g.mesh.position.set(g.x + dx, g.y + dy - (1 - k) * 0.06 * unit, 0);
         this.warp?.(g.mesh, state.index * 1000 + i, ws.age);
         return;
       }
       const lift = style === 'hook' ? 0 : (1 - k) * 0.25;
       const slide = b.lastRow?.words.has(i) ? push : 0;
-      g.mesh.position.set(g.x - slide + exit * g.spin * 2 * unit, g.y - lift * unit + away, ((1 - k) * (style === 'hook' ? 1.2 : 0) + exit * 1.5) * unit);
-      g.mesh.rotation.z = exit * g.spin;
+      g.mesh.position.set(g.x - slide + dx, g.y - lift * unit + dy, (1 - k) * (style === 'hook' ? .8 : 0) * unit);
       this.warp?.(g.mesh, state.index * 1000 + i, ws.age);
     });
     // The bed comes up with the first word and goes with the line.
@@ -541,7 +554,7 @@ export class LyricRig {
       const k = clamp01((state.translationProgress - at + 1 / Math.max(1, n)) * n * (style === 'poem' ? 0.8 : fadeLen));
       g.mesh.visible = k > 0 && exit < 1;
       if (!g.mesh.visible) return;
-      g.mesh.position.set(g.x, g.y - (1 - outExpo(k)) * 0.15 * unit + snap(exit) * rise, style === 'poem' ? 0 : exit * 1.5 * unit);
+      g.mesh.position.set(g.x, g.y - (1 - outExpo(k)) * 0.15 * unit, 0);
       if (style === 'poem' && this.onLight) g.mesh.material.color.setRGB(1, 1, 1);
       else g.mesh.material.color.copy(paper).multiplyScalar(style === 'poem' ? 0.72 : 0.8);
       g.mesh.material.opacity = outExpo(k) * (1 - exit) * 0.9 * fade;

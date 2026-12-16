@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { parseNeteaseLyric, type NeteaseLyric } from '../lyrics/parse.ts';
 import { analyzeSteps } from '../analysis/index.ts';
-import { chooseStyle, STYLES, type StyleChoice, type StyleId } from '../style/style.ts';
+import { chooseStyle, STYLES, type StyleChoice, type Style, type StyleId } from '../style/style.ts';
 import { paletteFromImage, type Palette } from '../render/palette.ts';
 import type { SongWiki } from '../meta/wiki.ts';
 import type { Analysis, LyricLine } from '../types.ts';
@@ -68,7 +68,7 @@ export interface PrepareOptions {
    * a song done before comes from the pack's cache without it.
    */
   beats?: (audio: () => Promise<{ mono: Float32Array; rate: number }>, duration: number) => Promise<BeatThisInput | null>;
-  /** With those beats: fast songs paced on half their tempo (default) or on every beat (AnalyzeOptions.beatLevel). */
+  /** Optional comparison with the two legacy grids (AnalyzeOptions.beatLevel). */
   beatLevel?: 'half' | 'full';
 }
 
@@ -93,8 +93,16 @@ export const yieldToPage = (): Promise<void> => new Promise(resolve => {
  * after a frame, so the slices fit in the time the frames leave over (at the latest after half a second).
  */
 export const whenIdle = (): Promise<void> => new Promise(resolve => {
-  if (typeof requestIdleCallback === 'function') requestIdleCallback(() => resolve(), { timeout: 500 });
-  else setTimeout(resolve, 16);
+  if (typeof requestIdleCallback !== 'function') { setTimeout(resolve, 16); return; }
+  const start = performance.now();
+  const idle = (slot: IdleDeadline) => {
+    // On high-refresh displays an idle callback can arrive with only a fraction of a ms left.
+    // Wait for room for the next slice, but still make progress on a fully occupied display.
+    const elapsed = performance.now() - start;
+    if (slot.didTimeout || slot.timeRemaining() >= 1.5 || elapsed >= 16) resolve();
+    else requestIdleCallback(idle, { timeout: Math.ceil(16 - elapsed) });
+  };
+  requestIdleCallback(idle, { timeout: 500 });
 });
 
 export const WAVE_RATE = 22050;
@@ -229,5 +237,5 @@ export function coverTexture(img: HTMLImageElement): THREE.Texture {
 }
 
 /** The style to play a song in: the user's choice, else (or for a setting this version doesn't know) the automatic one. */
-export const styleFor = (song: PreparedSong, override?: StyleId | 'auto') =>
-  (override && override !== 'auto' ? STYLES[override] : undefined) ?? song.choice.style;
+export const styleFor = (song: PreparedSong, override?: StyleId | 'auto'): Style =>
+  (override && override !== 'auto' ? STYLES[override] : undefined) ?? { ...song.choice.style, automatic: true };

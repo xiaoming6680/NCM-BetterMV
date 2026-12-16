@@ -1,13 +1,16 @@
 // Relief: the album cover rebuilt as a field of columns (colour = pixel, height = brightness), tiled forever.
 // The camera flies over it at a speed set in beats, so the flight follows every tempo change; kicks send
 // ripples through the field, each bar a scan line sweeps away from the camera, and the sung words stand
-// in the air ahead so the camera flies through them just after they are sung (beside the line, facing the camera,
+// at fixed points on the path so the camera flies through them (beside the line, facing the camera,
 // when it tracks alongside; lying on the cover when it rises over it). The translation stands under the words.
 import * as THREE from 'three';
 import type { FrameCtx, MvScene, SceneInit, Shot } from './types.ts';
+import { wordFlight } from '../director/lyricMotion.ts';
+import { spring } from '../director/spring.ts';
 import { clamp01, inOutCubic, lerp, narrowness, outExpo, rng, smooth, punch } from './types.ts';
-import { textMesh, hasCjk } from '../render/text.ts';
+import { lyricMesh as textMesh, hasCjk } from '../render/text.ts';
 import { namedColor } from './lyricRig.ts';
+import { lyricRows } from './lyricBlock.ts';
 import type { LineState } from '../director/lyrics.ts';
 import { Accents } from './hits.ts';
 import { COLS, SpecRing, Spectrogram } from './viz.ts';
@@ -17,7 +20,7 @@ const CELL = 0.36;
 const W = N * CELL;
 const SPEED = 2.4; // world units per beat
 const RIPPLES = 8;
-const RIDE = 2.0; // a line's banner rides this far ahead (seconds of flight) until the camera catches up
+const RIDE = 2.0; // time ahead on the flight path before the framing correction
 const NB = 64;
 /** Spectrum columns on the GPU (17 s): the field ahead is the next ten seconds or so of the song. */
 const RING = 1024;
@@ -104,8 +107,12 @@ const fragmentShader = /* glsl */ `
     // near field, and lighting it up whited the frame.)
     float lit = vAge < 0.0 ? 0.5 + 0.5 * exp(vAge * 0.4) : exp(-vAge * 0.8);
     col *= mix(1.0, uRest + (1.1 - uRest) * vSpec * lit, vOn);
-    col += (vColor * 0.5 + uSignal * 0.5) * vTop * vSpec * vSpec * lit * 0.6;
-    float band = exp(-pow((vWorld.z - uScanZ) / 0.55, 2.0)) * uScan;
+    // Facade shadow below a bright cap. Strong rows catch a reflected band on the side.
+    float lip = smoothstep(.78,.98,vRel) * (1. - vTop);
+    col *= .64 + .36 * vTop;
+    col += mix(vColor, uSignal, .62) * (vTop * .52 + lip * .85) * vSpec * vSpec * lit;
+    col += uKeyColor * lip * (.05 + .09 * uKick);
+    float band = exp(-pow(abs(vWorld.z - uScanZ) / .55, 2.)) * uScan;
     col += uSignal * (band * (0.6 + vTop * 1.6) + vTop * uKick * uGlow * smoothstep(0.55, 0.95, vLum) * 1.0);
     float d = length(vWorld - uCam);
     col = mix(col, uFog, 1.0 - exp(-pow(d * uFogDensity, 2.0)));
@@ -116,8 +123,61 @@ interface Banner {
   root: THREE.Group;
   words: Array<{ mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>; x: number; y: number }>;
   trans: Array<{ mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>; x: number; y: number }>;
-  /** Its widest row, world units at scale 1. */
-  width: number;
+  /** Complete text block in its local frame, including the translation. */
+  bounds: THREE.Box3;
+  variant: Shot['variant'];
+  from: number;
+  to: number;
+}
+
+/** One crossing time in song seconds. A close following line can already be
+ * visible farther down the valley while this sign passes the camera. */
+export function reliefCrossing(end: number, next: number, beat: number): number {
+  return end + Math.max(.27, Math.min(.56, 1.5*beat, next - end + .06));
+}
+
+/** Lay out once, using two samples of the terrain path. No current camera,
+ * per-frame clock or screen-space correction enters the sign's transform. */
+export function anchorReliefLine(root: THREE.Object3D, bounds: THREE.Box3, aspect: number,
+    read: { pos: THREE.Vector3; fov: number }, crossing: THREE.Vector3, low: boolean) {
+  const dx = read.pos.x - crossing.x, dz = read.pos.z - crossing.z;
+  const halfHeight = Math.hypot(dx, dz) * Math.tan(THREE.MathUtils.degToRad(read.fov) * .5);
+  const size = bounds.getSize(new THREE.Vector3());
+  const scale = Math.min(1, 1.54*halfHeight*aspect / Math.max(.1, size.x), 1.14*halfHeight / Math.max(.1, size.y));
+  root.position.copy(crossing);
+  root.position.y += (low ? .26 : -.34) * scale;
+  root.rotation.set(0, Math.atan2(dx, dz), 0);
+  root.scale.setScalar(scale);
+  root.updateMatrix();
+  root.matrixAutoUpdate = false;
+}
+
+/** Fit a tilted sign in the moving lens, independently of the terrain. */
+export class ReliefFraming {
+  private view = new THREE.Matrix4();
+  private box = new THREE.Box3();
+  private shift = new THREE.Vector3();
+
+  fit(camera: THREE.PerspectiveCamera, root: THREE.Object3D, bounds: THREE.Box3) {
+    if (bounds.isEmpty()) return;
+    // Keep a side view from turning edge-on.
+    const angle = root.quaternion.angleTo(camera.quaternion), limit = Math.PI * .2;
+    if (angle > limit) root.quaternion.slerp(camera.quaternion, 1 - limit/angle);
+    root.updateMatrix();
+    this.view.multiplyMatrices(camera.matrixWorldInverse, root.matrix);
+    const { min, max } = this.box.copy(bounds).applyMatrix4(this.view);
+    const y = Math.tan(THREE.MathUtils.degToRad(camera.fov) * .5), x = y * camera.aspect;
+    // The director may zoom by another 15% after scene.update. Allow for
+    // that accent and leave room for moving words and the transport bar.
+    const depth = Math.max((max.x-min.x)/(1.48*x), (max.y-min.y)/(1.08*y), 1.5);
+    // Ease into the minimum distance instead of stopping the approach in one frame.
+    const margin = depth * .18, delta = max.z + depth;
+    const back = delta > margin ? delta : Math.max(0, delta + margin) ** 2 / (4 * margin);
+    const halfW = (back - max.z) * x * .79, halfH = (back - max.z) * y * .63;
+    const dx = Math.max(-halfW - min.x, Math.min(0, halfW - max.x));
+    const dy = Math.max(-halfH - min.y, Math.min(0, halfH - max.y));
+    root.position.add(this.shift.set(dx, dy, -back).applyQuaternion(camera.quaternion));
+  }
 }
 
 export class Relief implements MvScene {
@@ -126,6 +186,7 @@ export class Relief implements MvScene {
   private material: THREE.ShaderMaterial;
   private ripples = Array.from({ length: RIPPLES }, () => new THREE.Vector4());
   private banners = new Map<number, Banner>();
+  private framing = new ReliefFraming();
   private ring: SpecRing;
 
   constructor(private init: SceneInit) {
@@ -171,6 +232,10 @@ export class Relief implements MvScene {
   }
 
   resize(aspect: number): void {
+    if (this.camera.aspect !== aspect) {
+      for (const b of this.banners.values()) this.dropBanner(b);
+      this.banners.clear();
+    }
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
   }
@@ -338,27 +403,28 @@ export class Relief implements MvScene {
     }
   }
 
-  private buildBanner(state: LineState, aspect: number): Banner {
+  private buildBanner(state: LineState, aspect: number, shot: Shot, anchored: boolean): Banner {
     const root = new THREE.Group();
     root.userData.lyrics = true;
     const cjk = hasCjk(state.line.text);
     // (Rows shorter on a narrow frame, a portrait one: it is set smaller to fit across, in more rows.)
-    const h = cjk ? 0.78 : 0.72, gap = cjk ? h * 0.1 : h * 0.3, maxW = 10 * Math.sqrt(narrowness(aspect));
+    const h = cjk ? 0.78 : 0.72, gap = cjk ? h * 0.1 : h * 0.3, maxW = (anchored ? 8.3 : 10) * Math.sqrt(narrowness(aspect));
     const meshes = state.line.words.map(w => textMesh(w.text, 'condensed', h, { px: 180 }));
     const widths = meshes.map(m => m.userData.width as number);
-    const rows: number[][] = [[]];
+    // Balance ordinary fly-through lines once. Keep the linear wrap for
+    // very long lines (the balanced layout is limited to three rows).
+    let rows: number[][] = [[]];
     let acc = 0;
     widths.forEach((w, i) => {
       if (acc > 0 && acc + w > maxW) { rows.push([]); acc = 0; }
       rows[rows.length - 1].push(i);
       acc += w + gap;
     });
+    if (anchored && rows.length > 1 && rows.length <= 3) rows = lyricRows(widths, gap, maxW, state.line);
     const lineH = h * (cjk ? 1.3 : 1.14);
     const words: Banner['words'] = [];
-    let width = 0;
     rows.forEach((row, r) => {
       const rowW = row.reduce((a, i) => a + widths[i], 0) + gap * (row.length - 1);
-      width = Math.max(width, rowW);
       let x = -rowW / 2;
       for (const i of row) {
         const mesh = meshes[i];
@@ -390,7 +456,6 @@ export class Relief implements MvScene {
       });
       tRows.forEach((row, r) => {
         const rowW = row.reduce((a, i) => a + widths[i], 0);
-        width = Math.max(width, rowW);
         let x = -rowW / 2;
         for (const i of row) {
           const mesh = meshes[i];
@@ -405,16 +470,17 @@ export class Relief implements MvScene {
         }
       });
     }
+    const bounds = new THREE.Box3(), glyph = new THREE.Box3(), offset = new THREE.Vector3();
+    for (const g of [...words, ...trans]) {
+      g.mesh.geometry.computeBoundingBox();
+      bounds.union(glyph.copy(g.mesh.geometry.boundingBox!).translate(offset.set(g.x, g.y, 0)));
+    }
     this.scene.add(root);
-    return { root, words, trans, width };
+    return { root, words, trans, bounds, variant: shot.variant, from: shot.start, to: shot.end };
   }
 
-  /**
-   * Each line stands across the flight line as a banner of words, revealed word by word as sung. It rides
-   * RIDE seconds ahead of the camera, then holds still for the last stretch so the camera flies through it
-   * just after the line ends. Tracking alongside, the banner turns to face the camera's side of the line, so it
-   * goes by like a sign at the roadside; rising over the cover, the line lies on it, big, read from above.
-   */
+  /** Down the valley the words stand on the terrain like a gate. For side
+   * views and the cover reveal keep the sign framed beside or above the path. */
   private updateBanners(ctx: FrameCtx, framing: ReturnType<Relief['pose']>): void {
     const { t, lyrics, palette, shot } = ctx;
     const live = new Set<number>();
@@ -422,39 +488,53 @@ export class Relief implements MvScene {
     const random = rng(shot.seed);
     const side = random() < 0.5 ? -1 : 1;
     const lines = lyrics.lines;
+    this.camera.updateMatrixWorld();
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      const pass = line.end + 0.3;
-      if (t < line.start - 0.6 || t > pass + 0.1) continue;
+      if (t < line.start - .6 || t > line.end + .56) continue;
+      const next = lines[i+1]?.start ?? Infinity;
+      const pass = framing.bank ? reliefCrossing(line.end, next, ctx.music.visual.beatDuration(line.end)) : line.end + .3;
+      if (t >= pass) continue;
       live.add(i);
       const state = lyrics.state(i, t);
-      const b = this.banners.get(i) ?? this.banners.set(i, this.buildBanner(state, ctx.aspect)).get(i)!;
-      const rise = outExpo((t - (line.start - 0.6)) / 0.5);
-      let lift = (1 - rise) * 3;
-      if (variant === 'rise') {
-        // Lying on the cover the camera rises over, its top towards the far edge.
-        b.root.position.set(framing.origin.x, 0.6, framing.origin.y + 1.5);
-        b.root.rotation.set(-Math.PI / 2, 0, 0);
-        b.root.scale.setScalar(3.2 * Math.min(1, ctx.aspect / 1.2));
-        lift = 0;
-      } else {
-        const tb = Math.min(t + (variant === 'side' ? RIDE * 0.6 : RIDE), pass);
-        const at = this.flyer(tb);
-        const dir = this.flyer(tb + 0.2).sub(this.flyer(tb - 0.2));
-        const yaw = Math.atan2(dir.x, dir.z) + Math.PI;
-        // (Alongside, lower: the camera looks down at the line from above the wall, and a banner at 3.9 left the frame.)
-        b.root.position.set(at.x, variant === 'side' ? 2.5 : 3.9, at.z);
-        // Alongside: turned to face the camera's side of the line.
-        b.root.rotation.set(0, variant === 'side' ? yaw + side * Math.PI / 2 : yaw, 0);
-        // No wider than the view where it rides (before the camera closes in on it and flies through): a long line ran
-        // off both sides, on a narrow frame (a portrait one) by a third.
-        const ride = this.camera.position.distanceTo(this.flyer(t + (variant === 'side' ? RIDE * 0.6 : RIDE)).setY(b.root.position.y));
-        const room = 2 * ride * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * ctx.aspect * 0.86;
-        b.root.scale.setScalar(Math.min(1, ctx.aspect / 1.5, room / b.width));
+      let b = this.banners.get(i);
+      if (!b || b.variant !== variant || b.from !== shot.start || b.to !== shot.end) {
+        if (b) this.dropBanner(b);
+        b = this.buildBanner(state, ctx.aspect, shot, framing.bank);
+        if (framing.bank) {
+          // Size for the last part of the reading interval. After that the
+          // lens is free to run past the edges and cross the text plane.
+          const readAt = line.end - Math.min(.22, (line.end - line.start)*.18);
+          anchorReliefLine(b.root, b.bounds, ctx.aspect, this.pose(readAt, shot), this.pose(pass, shot).pos, variant === 'low');
+        }
+        this.banners.set(i, b);
       }
-      b.root.position.y -= lift;
-      const dist = this.camera.position.distanceTo(b.root.position);
-      const near = variant === 'rise' ? 1 : clamp01((dist - 0.6) / 2.6);
+      const rise = spring(t - line.start + .6, .61, .18);
+      const drift = lyrics.motion(state);
+      let fade: number;
+      if (framing.bank) {
+        // Only attenuate strokes at the near clip plane. Never pull the sign
+        // into the lens, rescale it or steer it after the viewer.
+        fade = smooth((pass - t) / Math.max(.20, Math.min(.38, pass - next + .24)));
+      } else {
+        if (variant === 'rise') {
+          b.root.position.set(framing.origin.x, .6, framing.origin.y + 1.5);
+          b.root.rotation.set(-Math.PI / 2, 0, 0);
+          b.root.scale.setScalar(3.2 * Math.min(1, ctx.aspect / 1.2));
+        } else {
+          const tb = Math.min(t + (variant === 'side' ? RIDE * .6 : RIDE), pass);
+          const at = this.flyer(tb);
+          const dir = this.flyer(tb + .2).sub(this.flyer(tb - .2));
+          const yaw = Math.atan2(dir.x, dir.z) + Math.PI;
+          b.root.position.set(at.x, (variant === 'side' ? 2.5 : 3.9) - (1 - rise)*3, at.z);
+          b.root.rotation.set(0, variant === 'side' ? yaw + side * Math.PI / 2 : yaw, 0);
+          b.root.scale.setScalar(Math.min(1, ctx.aspect / 1.5));
+        }
+        b.root.translateX(drift.x * 4 * b.root.scale.x);
+        b.root.translateY(drift.y * 5 * b.root.scale.y);
+        this.framing.fit(this.camera, b.root, b.bounds);
+        fade = 1 - smooth((t - line.end) / Math.max(.08, Math.min(.3, next - line.end)));
+      }
       state.words.forEach((ws, wi) => {
         const g = b.words[wi];
         if (!g) return;
@@ -462,12 +542,13 @@ export class Relief implements MvScene {
         g.mesh.visible = shown;
         if (!shown) return;
         const k = outExpo((ws.age + 0.05) / 0.18);
-        g.mesh.position.set(g.x, g.y + (1 - k) * 0.4, (1 - k) * 0.6);
+        const path = wordFlight(drift.cue, wi, ws.age, state.exit);
+        g.mesh.position.set(g.x + path.x*2, g.y + (1 - k) * .4 + path.y*2, framing.bank ? 0 : (1 - k)*.6);
         const glow = ws.progress > 0 && ws.progress < 1 ? 1 : Math.exp(-Math.max(0, ws.age - (ws.word.end - ws.word.start)) / 0.3);
         const own = namedColor(ws.word);
         if (own) g.mesh.material.color.copy(own).multiplyScalar(0.9 + glow * 0.4);
         else g.mesh.material.color.copy(palette.paper).multiplyScalar(0.9).lerp(palette.signal, glow).multiplyScalar(1 + glow * 0.35);
-        g.mesh.material.opacity = k * near * rise;
+        g.mesh.material.opacity = k * fade * rise;
       });
       const n = b.trans.length;
       b.trans.forEach((g, ci) => {
@@ -475,14 +556,18 @@ export class Relief implements MvScene {
         g.mesh.visible = k > 0;
         g.mesh.position.set(g.x, g.y - (1 - k) * 0.2, 0);
         g.mesh.material.color.copy(palette.paper).multiplyScalar(0.8);
-        g.mesh.material.opacity = k * near * rise * 0.9;
+        g.mesh.material.opacity = k * fade * rise * 0.9;
       });
     }
     for (const [i, b] of this.banners) {
       if (live.has(i)) continue;
-      this.scene.remove(b.root);
-      for (const g of [...b.words, ...b.trans]) if (g) { g.mesh.geometry.dispose(); g.mesh.material.dispose(); }
+      this.dropBanner(b);
       this.banners.delete(i);
     }
+  }
+
+  private dropBanner(b: Banner) {
+    this.scene.remove(b.root);
+    for (const g of [...b.words, ...b.trans]) if (g) { g.mesh.geometry.dispose(); g.mesh.material.dispose(); }
   }
 }

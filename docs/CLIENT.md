@@ -25,7 +25,7 @@
 
 - 进度：`Bridge.appendRegisterCall('PlayProgress', 'audioplayer', (playId, seconds, 1) => …)`，约每 31 ms 一次（p95 59 ms），精度 0.01 s。渲染时钟按墙钟外推并平滑（`src/plugin/clock.ts`）。
 - 播放状态：`'PlayState'`，参数 `(playId, "id|resume|…", 1)`，第三个参数 1 是播放。另有 `'Seek'`、`'End'`。暂停后 PlayProgress 停发。
-- store 的 `playing.playingState`（2 = 播放）比 PlayState 早到，任何入口的暂停（播放栏、媒体键、托盘）都会立刻改它。插件订阅 store 据此定格；两次 PlayProgress 之间最多外推 0.12 s；PlayState 缺失时，进度连续走约 0.6 s 视为在播。
+- store 的 `playing.playingState`（2 = 播放）比 PlayState 早到，任何入口的暂停（播放栏、媒体键、托盘）都会立刻改它。插件订阅 store 据此定格；刚开始播放、跳转或恢复时最多外推 200 ms，确认同一首歌进度持续前进后最多外推 1.25 s。相同进度不会续期。前台可能攒下几十条回调再一起交付，时钟忽略落后的旧点，按及时的进度缓慢校正。PlayState 缺失时，需要持续收到推进的进度才能解除暂停，避免一批积压回调触发误恢复。
 - 当前歌曲：`store.getState().playing` 的 `resourceTrackId`、`resourceName`、`resourceArtists[].name`、`resourceCoverUrl`、`curTrack.album`、`curTrack.duration`（毫秒）、`trackFileType`（本地歌为 `local`，此时用 `onlineResourceId`）。
 - 音量：`playing.playingVolume`（0–1）。设置用 dispatch `{ type: 'playing/setVolume', payload: { volume } }`，网易云自己的音量条同步。
 

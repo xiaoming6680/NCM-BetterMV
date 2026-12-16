@@ -100,17 +100,20 @@ export class Flight {
     this.speed = new Float32Array(n);
     this.dist = new Float64Array(n);
     const sections = music.a.sections;
-    const tempo = clamp01(((music.a.bpm || 120) - 60) / 120) * 0.6 + 0.7;
     const target = (t: number) => {
       const s = sections[Math.min(sections.length - 1, music.sectionIndex(t))];
-      return (s ? sectionSpeed(s, clamp01((t - s.start) / Math.max(1, s.end - s.start)), soft) : 0.6) * tempo;
+      return s ? sectionSpeed(s, clamp01((t - s.start) / Math.max(1, s.end - s.start)), soft) : 0.6;
     };
-    let v = target(0), d = 0;
+    // Ease the section's intensity only. Travel follows the local tempo once,
+    // including ramps and sudden changes, without a lagging tempo multiplier.
+    let v = target(0), d = 0, clock = music.visual.seconds(0);
     for (let i = 0; i < n; i++) {
       v += (target(i / RATE) - v) * (1 - Math.exp(-1 / RATE / 0.6));
-      this.speed[i] = v;
+      const next = music.visual.seconds((i + 1) / RATE);
+      this.speed[i] = v * (next - clock) * RATE;
       this.dist[i] = d;
-      d += v / RATE;
+      d += v * (next - clock);
+      clock = next;
     }
   }
 
@@ -376,8 +379,7 @@ export abstract class FractalPlate implements MvScene {
   }
 
   /** z of the camera at time t (flying towards −z). */
-  protected zAt(t: number): number { return -this.flight.at(t) * this.o.cruise * this.tempo; }
-  private get tempo(): number { return clamp01(((this.init.music.a.bpm || 120) - 60) / 120) * 0.5 + 0.75; }
+  protected zAt(t: number): number { return -this.flight.at(t) * this.o.cruise; }
 
   /**
    * The camera for a shot at time t. On the line, looking down it (a little ahead on its curve) and banking into its
@@ -389,7 +391,8 @@ export abstract class FractalPlate implements MvScene {
     const side = random() < 0.5 ? -1 : 1, phase = random() * 6.28;
     const z = this.zAt(t);
     const c = this.path(z), ahead = this.path(z - this.o.sign.ahead * 1.5);
-    const off = this.offset(shot.variant, t, side, phase);
+    const clock = this.init.music.visual.seconds(t);
+    const off = this.offset(shot.variant, clock, side, phase);
     out.pos.copy(c).add(off);
     const m = new THREE.Matrix4().lookAt(out.pos, ahead.add(off.multiplyScalar(0.6)), new THREE.Vector3(0, 1, 0));
     out.quat.setFromRotationMatrix(m);
@@ -397,7 +400,7 @@ export abstract class FractalPlate implements MvScene {
     const e = 0.5, x0 = this.path(z + e).x, x1 = this.path(z - e).x, curv = (x0 - 2 * c.x + x1) / (e * e);
     let roll = THREE.MathUtils.clamp(curv * this.o.cruise * 0.9, -0.5, 0.5);
     let yaw = 0, pitch = 0;
-    if (shot.variant === 'look') yaw = side * (0.45 + 0.15 * Math.sin(t * 0.25 + phase));
+    if (shot.variant === 'look') yaw = side * (0.45 + 0.15 * Math.sin(clock * 0.25 + phase));
     else if (shot.variant === 'roll') roll += side * this.flight.at(t) * 0.12;
     else if (shot.variant === 'high') pitch = -0.18;
     out.quat.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, roll, 'YXZ')));
@@ -457,7 +460,8 @@ export abstract class FractalPlate implements MvScene {
     ctx.fx.grain = 0.035;
     ctx.fx.risoPositive = 1;
     // Streaks at speed (a little, from well above cruising).
-    ctx.fx.zoom = Math.max(ctx.fx.zoom, 0.12 * smooth((sp - 1.6) / 2.2));
+    const accent = ctx.music.pulse('accent', t, 0.15);
+    ctx.fx.zoom = Math.max(ctx.fx.zoom, (0.026 + 0.058 * accent) * smooth((sp - 1.6) / 2.2));
   }
 }
 

@@ -53,7 +53,7 @@ function stretch(L: (k: number) => number, k: number): Stretch {
 }
 
 function glsl(p: { ink: THREE.Color; signal: THREE.Color; accent: THREE.Color; paper: THREE.Color }): string {
-  return drillLook(p) + /* glsl */ `
+  return drillLook(p, 'sierpinski') + /* glsl */ `
 /** The camera's level in the ancestor's frame (${OUTER} levels up, and as far down its own). */
 float camLevel() { return ${OUTER.toFixed(1)} + uPhase; }
 

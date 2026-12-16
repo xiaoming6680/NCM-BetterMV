@@ -32,7 +32,7 @@ function stretch(v: number): Stretch {
 }
 
 function glsl(p: { ink: THREE.Color; signal: THREE.Color; accent: THREE.Color; paper: THREE.Color }): string {
-  return drillLook(p) + /* glsl */ `
+  return drillLook(p, 'menger') + /* glsl */ `
 float sdBox(vec3 p, vec3 b) { vec3 d = abs(p) - b; return min(max(d.x, max(d.y, d.z)), 0.0) + length(max(d, 0.0)); }
 
 /** The camera's level in the ancestor's frame (${OUTER} stretches of two levels up, and as far down its own). */

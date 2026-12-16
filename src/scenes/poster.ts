@@ -3,10 +3,11 @@
 // and small labels. Three layouts (stack / slab / split); paper or ink ground per shot. Words slide up out of
 // their baseline as they are sung and the word being sung sits on a colour bar; every downbeat the block holds,
 // then snaps to its next place on the grid; a marker ticks along the rule on each beat.
+import { wordFlight } from '../director/lyricMotion.ts';
 import * as THREE from 'three';
 import type { FrameCtx, MvScene, SceneInit, Shot } from './types.ts';
 import { clamp01, lerp, narrowness, outExpo, rng, snap } from './types.ts';
-import { textMesh, hasCjk, type Face } from '../render/text.ts';
+import { lyricMesh as textMesh, hasCjk, type Face } from '../render/text.ts';
 import { VOICES, voiceFor } from './lyricBlock.ts';
 import type { LineState } from '../director/lyrics.ts';
 import type { SectionLabel } from '../types.ts';
@@ -130,6 +131,9 @@ export class Poster implements MvScene {
     // A narrow (portrait) page has no room beside the words for the circle: it lies under them, so it is set smaller
     // and kept off the type's lightness (a grey cover's white circle swallowed white words).
     const narrow = narrowness(W / H);
+    // A near-monochrome print gets one spot ink, distinct from its lettering.
+    if (Math.abs(lum(this.sig) - lum(this.fg)) < .13 && this.look === 'pulse')
+      this.sig.lerp(new THREE.Color('#fa603a'), .85);
     if (narrow < 1 && Math.abs(lum(this.sig) - lum(this.fg)) < 0.3) this.sig.lerp(this.bg, 0.6);
     const sig = flat(this.sig);
     const variant = shot.variant;
@@ -145,8 +149,10 @@ export class Poster implements MvScene {
       const R = H * 0.34 * (0.55 + 0.45 * narrow);
       this.block = new THREE.Mesh(new THREE.CircleGeometry(R, 128), sig) as unknown as Mesh;
       this.page.add(this.block);
-      this.blockSpots = [new THREE.Vector2(W / 2 - R * 0.55, -H * 0.08), new THREE.Vector2(W / 2 - R * 0.9, H * 0.12), new THREE.Vector2(W / 2 - R * 0.35, -H * 0.2)];
-      this.coverShape(random() < 0.5 ? 'rect' : 'circle', H * 0.34, H * 0.34, W / 2 - M - H * 0.62, -H * 0.22, 0.05);
+      this.blockSpots = [new THREE.Vector2(W / 2 - R * .55, -H * .018), new THREE.Vector2(W / 2 - R * .9, H * .047), new THREE.Vector2(W / 2 - R * .35, -H * .105)];
+      const size = H * (.22 + .21 * narrow);
+      const cx = W / 2 - M - Math.min(H * .52, W * .24);
+      this.coverShape(random() < .5 ? 'rect' : 'circle', size, size, cx, -H * .18, -.12);
     }
     if (this.block) this.block.position.set(this.blockSpots[0].x, this.blockSpots[0].y, this.block.position.z || -0.3);
     // Rule along the bottom with a beat marker, and the labels.
@@ -202,7 +208,11 @@ export class Poster implements MvScene {
     const lineH = h * (cjk ? 1.2 : 1.02);
     if (variant === 'slab') y0 = ((rows.length - 1) * lineH) / 2;
     // A word that names a colour sits on a bar of that colour while sung (the type keeps the print's two inks).
-    const barMat = (i: number) => flat(line.words[i].color ? new THREE.Color(line.words[i].color) : this.sig);
+    const barMat = (i: number) => {
+      const mat = flat(line.words[i].color ? new THREE.Color(line.words[i].color) : this.sig);
+      mat.transparent = true;
+      return mat;
+    };
     rows.forEach((row, r) => {
       const rowW = row.reduce((a, i) => a + (probe[i].userData.width as number), 0) + gap * scale * (row.length - 1);
       let x = align === 'left' ? x0 : x0 - rowW;
@@ -281,7 +291,9 @@ export class Poster implements MvScene {
     if (this.tick) {
       const steps = info.meter;
       const step = Math.floor(info.inBar) % steps;
-      this.tick.position.x = -W / 2 + M + ((W - 2 * M) * (step + outExpo(clamp01((info.inBar % 1) / 0.2)) * 0)) / steps;
+      const travel = outExpo(clamp01((info.inBar % 1) / .18));
+      this.tick.position.x = -W / 2 + M + (W - 2 * M) * (step + .5 - .35 * (1 - travel)) / steps;
+      this.tick.scale.x = 1 + (1 - travel) * 3;
     }
     // Bar counter, bottom left, like the counter of 《三角》.
     if (info.bar !== this.counterBar) {
@@ -296,19 +308,26 @@ export class Poster implements MvScene {
     for (const [i, l] of Array.from(this.lines)) if (!keep.has(i)) { this.dropLine(l); this.lines.delete(i); }
     for (const st of states) {
       const l = this.lines.get(st.index) ?? this.lines.set(st.index, this.layoutLine(st)).get(st.index)!;
-      // A leaving line scrolls off the top of the page, translation and all, like turning a page.
+      // Keep the final syllable legible until the fade. A short lift keeps the
+      // top row on the page even when two singers overlap.
       const fade = (1 - st.exit) * (1 - st.exit);
-      l.root.position.y = snap(st.exit) * H * 0.6;
+      const drift = ctx.lyrics.motion(st, this.look === 'ballad');
+      l.root.position.x = drift.x * Math.min(W, H) * .5;
+      l.root.position.y = (drift.lift * .046 + drift.y * .6) * H;
       st.words.forEach((ws, i) => {
         const w = l.words[i];
         if (!w) return;
         const k = outExpo(clamp01((ws.age + 0.05) / 0.22));
         w.mesh.visible = ws.age > -0.05 && fade > 0;
-        w.mesh.position.set(w.x, w.y - (1 - k) * w.h * 0.5, 0.2);
+        const path = wordFlight(drift.cue, i, ws.age, st.exit);
+        const x = w.x + path.x*Math.min(W,H)*.48, y = w.y + path.y*H*.48;
+        w.mesh.position.set(x, y - (1 - k) * w.h * .5, .2);
+        w.bar.position.set(x - w.h*.06, y, .1);
         const singing = ws.progress > 0 && ws.progress < 1 || (ws.age >= 0 && ws.age < 0.12);
         // Colour bar under the sung word; on the slab the words knock out to the ground colour.
         w.bar.scale.x = singing ? Math.max(0.0001, (w.w + w.h * 0.12) * outExpo(clamp01(ws.age / 0.12))) : 0.0001;
         w.bar.visible = singing && !onSlab;
+        w.bar.material.opacity = fade * k;
         const base = onSlab ? this.bg : this.fg;
         w.mesh.material.color.copy(singing && !onSlab ? this.bg : base);
         if (singing && onSlab) w.mesh.material.color.copy(palette.paper);

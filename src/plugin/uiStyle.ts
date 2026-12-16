@@ -21,6 +21,7 @@ const CSS = `
 .bmv-ui ::selection{background:rgba(94,92,230,.45)}
 
 /* ---- The MV page ---- */
+body.bmv-covers-rnp > #rnp-view{content-visibility:hidden!important}
 .bmv-root{position:fixed;inset:0;z-index:2147483647;display:none;overflow:hidden;background:#000;color:#fff;user-select:none;
   --l1:#fff;--l2:rgba(255,255,255,.7);--l3:rgba(255,255,255,.5);--l4:rgba(255,255,255,.18);--fill:rgba(255,255,255,.14);--fill2:rgba(255,255,255,.08)}
 .bmv-stage{position:absolute;inset:0}
@@ -177,7 +178,7 @@ const CSS = `
 
 /* The right click's menu: a desktop menu in the dark, frosted; the lit item in the accent. */
 .bmv-menu-catch{position:absolute;inset:0}
-.bmv-menu{position:absolute;left:0;top:0;min-width:200px;max-width:320px;padding:5px;border-radius:10px;cursor:default;
+.bmv-menu{max-height:calc(100% - 12px);overflow-y:auto;position:absolute;left:0;top:0;min-width:200px;max-width:320px;padding:5px;border-radius:10px;cursor:default;
   background:rgba(38,38,42,.8);-webkit-backdrop-filter:blur(30px) saturate(180%);backdrop-filter:blur(30px) saturate(180%);
   box-shadow:inset 0 0 0 .5px rgba(255,255,255,.15),0 0 0 .5px rgba(0,0,0,.6),0 12px 36px rgba(0,0,0,.42);color:var(--l1);font-size:13px;line-height:1}
 .bmv-menu.is-sub{min-width:120px}
@@ -330,10 +331,20 @@ const CSS = `
 .bmv-row-label{font-weight:500}
 .bmv-row-sub{margin-top:1px;font-size:12px;line-height:1.5;color:var(--t2)}
 .bmv-row-c{flex:none;display:flex;align-items:center;gap:8px;margin-left:auto;max-width:100%}
+.bmv-perf-detail{white-space:pre-line;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .bmv-row-note{flex:1 1 100%;margin-top:-2px;font-size:12px;line-height:1.5;color:var(--t2)}
 
-.bmv-segc{display:inline-flex;gap:2px;padding:2px;border-radius:8px;background:var(--track)}
+.bmv-font-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.bmv-font-grid button{text-align:center;border-radius:8px;min-height:42px;font-size:16px;background:var(--track);color:var(--t1)}
+.bmv-font-grid button:first-child{font-size:13px}
+.bmv-font-grid button:not(:disabled):hover{background:var(--ctl-hover)}
+.bmv-font-grid button[aria-pressed=true]{background:var(--on);box-shadow:inset 0 0 0 1.5px var(--accent)}
+.bmv-font-grid button:disabled{opacity:.45;cursor:default}
+.bmv-font-missing:not(:empty){margin-top:8px;padding:0 3px}
+.bmv-font-help{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:26px;font-size:12px;color:var(--t2)}
+.bmv-segc{display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:8px;background:var(--track)}
 .bmv-segc button{height:24px;padding:0 12px;border-radius:6px;font-size:12px;color:var(--t1);white-space:nowrap;transition:background-color .2s,box-shadow .2s}
+.bmv-set.is-compact .bmv-segc button{padding:0 8px}
 .bmv-segc button:hover{background:var(--ctl-hover)}
 .bmv-segc button:active,.bmv-btn:active,.bmv-link:active,.bmv-x:active{transform:scale(.96)}
 .bmv-segc button,.bmv-btn,.bmv-x{transition:background-color .2s,box-shadow .2s,transform .2s var(--ease)}

@@ -3,6 +3,145 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseNeteaseLyric, tokenize } from '../src/lyrics/parse.ts';
 import { LyricTrack } from '../src/director/lyrics.ts';
+import { lineCues, wordFlight, type LineCue } from '../src/director/lyricMotion.ts';
+import type { Shot } from '../src/scenes/types.ts';
+import { chunksOf, LyricGates } from '../src/scenes/lyricSpace.ts';
+import { audioLines, resolvedLines } from '../src/lyrics/source.ts';
+import { readSongs, styleOf, timingOf } from '../src/plugin/songOptions.ts';
+import { fontPreset } from '../src/render/text.ts';
+
+test('each scene varies entrances and exits, using only the playback seed and the line time', () => {
+  const lines = Array.from({length:60}, (_,i) => ({start:i*3, end:i*3+2, text:'A', words:[], timedWords:true}));
+  const shots = [{scene:'core',start:0}, {scene:'ink',start:60}, {scene:'poster',start:120}] as Shot[];
+  const plan = (seed:number) => lineCues(lines, shots, seed, i=>3*i+2);
+  const a = plan(11);
+  assert.deepEqual(a, plan(11));
+  assert.notDeepEqual(a, plan(12));
+  for (const key of ['enter','leave'] as const) {
+    for (let i=1;i<a.length;i++) assert.notEqual(a[i][key],a[i-1][key]);
+    assert.ok(a.slice(0,20).some(c=>c[key]==='scatter'));
+    assert.ok(a.slice(20,40).every(c=>['wind','rise','arc','fall'].includes(c[key])));
+    assert.ok(a.slice(40).every(c=>['split','rise','fall','wind'].includes(c[key])));
+  }
+  const track = new LyricTrack(lines);
+  track.arrange(shots, 11);
+  const pose = (t:number) => track.motion(track.state(0,t));
+  const start = pose(.25);
+  pose(6);
+  assert.deepEqual(start, pose(.25));
+});
+
+test('scattered letters approach from all quadrants, hold together and separate on exit', () => {
+  const cue:LineCue = {enter:'scatter',leave:'scatter',phase:.71,sign:-1,gain:1};
+  for (const [age,exit] of [[0,0],[1,.65]]) {
+    const positions = Array.from({length:12},(_,i)=>wordFlight(cue,i,age,exit));
+    assert.equal(new Set(positions.map(v=>[Math.sign(v.x),Math.sign(v.y)].join())).size,4);
+  }
+  assert.deepEqual(wordFlight(cue,1,1,0), {x:0,y:0,turn:0});
+  assert.deepEqual(wordFlight({...cue,gain:0},1,.05,.65), {x:0,y:0,turn:0});
+});
+
+test('a sustained line floats, clears the next line and returns to the same pose after a seek', () => {
+  const line = { text:'A', start:1, end:6, timedWords:true, words:[{text:'A', start:1, end:6}], translation:'B' };
+  const track = new LyricTrack([line]);
+  const sample = (t: number) => track.motion(track.visible(t)[0]);
+  const held = sample(2);
+  assert.ok(sample(1).y < sample(1.3).y);
+  assert.ok(Math.abs(held.x - sample(4).x) + Math.abs(held.y - sample(4).y) > .015);
+  assert.ok(sample(7).lift > .85);
+  assert.deepEqual(sample(2), held);
+  for (let i = 0; i < 390; i++) {
+    const st = track.visible(.5 + i/60)[0];
+    const m = track.motion(st);
+    assert.ok(Math.abs(m.x) < .04 && Math.abs(m.y) < .051 && m.lift <= 1);
+    assert.deepEqual(track.motion(st), m);
+  }
+});
+
+test('rapid lyrics suppress large sweeps and a late syllable can move aside before fading', () => {
+  const lines = [0,.08,.16,2,3].map(start => ({start,end:start+.08,text:'X',timedWords:true,words:[{text:'X',start,end:start+.08}]}));
+  lines[3].words.push({text:'Y',start:2.99,end:3.1});
+  lines[3].end=3.1;
+  const track = new LyricTrack(lines);
+  const fast = track.motion(track.state(1,.09));
+  assert.ok(fast.x === 0 && fast.y === 0);
+  const old = track.visible(2.99).find(s => s.index === 3)!;
+  assert.equal(old.exit, 0);
+  assert.ok(track.motion(old).lift > .9);
+  assert.deepEqual(track.visible(2.99).map(s=>s.index), [3,4]);
+});
+
+test('song overrides are isolated, with no free-form fonts or invalid options', () => {
+  const c = { style: 'ink' as const, songs: readSongs('{"1":{"style":"word","timing":"audio"},"2":{"style":"unknown","timing":3},"3":{"timing":"original"}}') };
+  assert.equal(styleOf(c, 1), 'word');
+  assert.equal(styleOf(c, 2), 'ink');
+  assert.equal(timingOf(c, 1), 'audio');
+  assert.equal(timingOf(c, 2), 'auto');
+  assert.equal(timingOf(c, 3), 'original');
+  assert.deepEqual(readSongs('broken'), {});
+  assert.equal(fontPreset('pingfang'), 'pingfang');
+  assert.equal(fontPreset('custom.ttf'), 'scene');
+  assert.equal(fontPreset('constructor'), 'scene');
+});
+
+test('audio override can retime YRC using LRC anchors, retaining rejected lines and original text', () => {
+  const doc = { lrc: { lyric: '[00:01]甲乙\n[00:03]丙' }, yrc: { lyric: '[1600,1300](1600,200,0)甲(1800,300,0)乙\n[3300,600](3300,600,0)丙' } };
+  const original = parseNeteaseLyric(doc, 5), job = audioLines(original, doc, 5);
+  assert.equal(job[0].start, 1);
+  assert.ok(job.every(l => !l.timedWords));
+  const found = resolvedLines(original, job, { version: 1, id: 2, lines: [
+    { conf: 0.6, words: [[1.1, 1.3], [1.6, 1.8]] }, { conf: 0, words: [[3, 3.6]] },
+  ] })!;
+  assert.equal(found[0].words[0].start, 1.1);
+  assert.equal(original[0].words[0].start, 1.6);
+  assert.equal(found[1], original[1]);
+  assert.equal(found[1].start, 3.3);
+  assert.equal(resolvedLines(original, audioLines(original, null, 5), { version: 1, id: 2, lines: [] }), null);
+});
+
+test('keyword effects use phrase boundaries, with one burst per word', () => {
+  const lines = parseNeteaseLyric({ lrc: { lyric: '[00:01]模糊 火焰 爆破\n[00:06]firewall burning blur explosion\n[00:11]火车' } }, 20);
+  assert.deepEqual(lines[0].words.map(w => w.effect), ['blur', 'blur', 'heat', 'heat', 'burst', undefined]);
+  assert.deepEqual(lines[1].words.map(w => w.effect), [undefined, 'heat', 'blur', 'burst']);
+  assert.equal(lines[2].words[0].effect, undefined);
+});
+
+test('nine motion cues keep CJK syllables and avoid matching fragments of English words', () => {
+  const names = ['ice', 'lightning', 'shatter', 'fall', 'wave', 'heartbeat', 'shake', 'dissolve', 'glitch'];
+  const words = ['冰冻 闪电 破碎 坠落 水波 心跳 震动 消散 乱码', 'frozen lightning shattered falling ripple heartbeat shake dissolve glitch'];
+  for (const text of words) {
+    const [line] = parseNeteaseLyric({ lrc: { lyric: '[00:01]' + text } }, 13);
+    assert.deepEqual([...new Set(line.words.map(w => w.effect))], names);
+  }
+  const [plain] = parseNeteaseLyric({ lrc: { lyric: '[00:00]nice waterfall milkshake' } }, 5);
+  assert.ok(plain.words.every(w => !w.effect));
+  for (const font of ['huangyou', 'mashan', 'kuaile', 'source']) assert.equal(fontPreset(font), font);
+});
+
+test('instrumental labels and stale timestamps do not fill the break', () => {
+  const rows = parseNeteaseLyric({ lrc: { lyric: '[00:01]甲乙\n[00:12]*（Drop）*\n[00:16]【间奏】\n[00:20]丙丁' } }, 24);
+  assert.equal(rows.length, 2);
+  assert.equal(new LyricTrack(rows).visible(6).length, 0);
+  const timed = parseNeteaseLyric({ yrc: { lyric: '[1000,16000](1000,200,0)甲(1200,300,0)乙\n[18000,5200](18000,5200,0)丙' } }, 24);
+  const track = new LyricTrack(timed);
+  assert.equal(track.visible(6).length, 0);
+  assert.equal(track.visible(23).length, 1);
+});
+
+test('fast endings stay readable beside the new line and stop at a scene change', () => {
+  const lines = parseNeteaseLyric({ yrc: { lyric: '[1000,1500](1000,1450,0)甲(2450,50,0)乙\n[2500,1000](2500,1000,0)丙' } }, 5);
+  const track = new LyricTrack(lines);
+  assert.equal(track.visible(2.45)[0].exit, 0);
+  assert.deepEqual(track.visible(2.56).map(s => s.index), [0, 1]);
+  assert.equal(track.visible(2.9).length, 1);
+  track.sceneStart = 2.5;
+  assert.deepEqual(track.visible(2.56).map(s => s.index), [1]);
+});
+
+test('English beside a Chinese noun does not break it across neon signs', () => {
+  const lines = parseNeteaseLyric({ lrc: { lyric: '[00:01]OK图书馆' } }, 8);
+  assert.deepEqual(chunksOf(new LyricTrack(lines)).map(c => c.words), [[0], [1, 2, 3]]);
+});
 
 const lrc = (rows: Array<[number, string]>) => rows.map(([t, s]) => {
   const m = Math.floor(t / 60), sec = (t % 60).toFixed(2).padStart(5, '0');
@@ -137,4 +276,20 @@ test('words that name a colour are set in it; the same characters in other words
   const [line] = parseNeteaseLyric({ lrc: { lyric: lrc([[1, '蓝色 green']]) } }, 10);
   assert.ok(line.words.every(w => /^#[0-9a-f]{6}$/.test(w.color!)));
   assert.notEqual(line.words[0].color, line.words[2].color);
+});
+
+test('lyric gates can hand off to an empty foreground track after warm-up and while seeking', () => {
+  const word = { text: 'A', start: 120, end: 121 };
+  const lines = [{ ...word, timedWords: true, words: [word] }];
+  const warm = new LyricTrack(lines), live = new LyricTrack(lines), hidden = new LyricTrack([]);
+  // Only scan the index here. Visible signs need a browser canvas.
+  warm.sceneStart = live.sceneStart = 122;
+  for (const whole of [false, true]) {
+    const gates = new LyricGates({} as ConstructorParameters<typeof LyricGates>[0], { style: 'hook', em: 1, maxW: 3, whole });
+    for (const track of [warm, hidden, live, hidden, warm]) {
+      gates.update(track, 122, 1, () => assert.fail('a suppressed chunk became visible'));
+      gates.update(track, 119, 1, () => assert.fail('a future chunk became visible'));
+      assert.equal(gates.group.children.length, 0);
+    }
+  }
 });

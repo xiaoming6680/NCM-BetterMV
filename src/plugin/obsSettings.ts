@@ -23,6 +23,7 @@ export interface ObsSettings {
   value: () => string;
   /** Repaints these rows (a setting changed elsewhere on the page); give it to the page's sync. */
   paint: () => void;
+  dispose: () => void;
 }
 
 const CSS = `
@@ -198,5 +199,6 @@ export function obsSettings(kit: SettingsKit, config: Config, onChange: (c: Conf
   return {
     value: () => (!config.obs ? '未开启' : obs.shown ? '已连接' : '已开启'),
     paint,
+    dispose: stop,
   };
 }

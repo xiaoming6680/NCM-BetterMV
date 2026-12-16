@@ -63,6 +63,7 @@ export interface Fx {
   hibit: number;
   ascii: number;
   crt: number;
+  etch: number;
   /** The VHS look (looks.ts): the picture played off a tape, 0..1. */
   vhs: number;
   /** The finish (FinishShader: grade, halation, lens, sharpening, film grain), 0..1; 0 = the plain output. */
@@ -86,7 +87,7 @@ export interface Fx {
 export const defaultFx = (): Fx => ({
   bloom: 0.35, ca: 0, flash: 0, fade: 0, grain: 0.04, vignette: 0.5, glitch: 0, zoom: 0, barrel: 0,
   echo: 0, duotone: 0, invert: 0, mirror: 0, smearX: 0, smearY: 0, pixel: 0, scan: 0, exposure: 1,
-  remember: false, memory: 0, riso: 0, risoPositive: 0, hibit: 0, ascii: 0, crt: 0, vhs: 0, film: 1,
+  remember: false, memory: 0, riso: 0, risoPositive: 0, hibit: 0, ascii: 0, crt: 0, vhs: 0, etch: 0, film: 1,
   aperture: -1, motion: -1, focus: 0, cut: 0, travel: 0,
   impact: 0, impactInvert: 0, letterbox: 0,
 });
@@ -574,9 +575,9 @@ export class Engine {
     this.shots.letterbox = fx.letterbox;
     // (Halation follows the glow a plate asks for: a light cover shown whole, with its glow cut, keeps its paper clean.)
     u.uHalation.value = this.halation * film * Math.min(1.25, fx.bloom / 0.4);
-    const looking = fx.riso + fx.hibit + fx.ascii + fx.crt + fx.vhs > 0.001;
+    const looking = fx.riso + fx.hibit + fx.ascii + fx.crt + fx.vhs + fx.etch > 0.001;
     this.look.enabled = looking;
-    const lookSplit = looking && (fx.ascii > 0.001 || fx.riso > 0.001 || fx.hibit > 0.001);
+    const lookSplit = looking && (fx.ascii > 0.001 || fx.riso > 0.001 || fx.hibit > 0.001 || fx.etch > 0.001);
     // Under light trails the words are drawn apart too and laid back over after the trails (WordsPass).
     this.shots.split = lookSplit || echoOn;
     this.wordsOver.enabled = echoOn && !lookSplit;

@@ -6,6 +6,7 @@
 // public/previews/.
 import { loadConfig, Overlay, settingsView, type QueueTrack } from '../plugin/ui.ts';
 import type { PlayMode } from '../plugin/client.ts';
+import { songMenu } from '../plugin/songOptions.ts';
 import { checkPack } from '../plugin/aligner.ts';
 import { exportSheet } from '../plugin/exportSheet.ts';
 import { loadOptions, saveOptions } from '../plugin/exportOptions.ts';
@@ -47,7 +48,7 @@ if (params.has('mv')) {
     duration: 150 + ((i * 37) % 120),
   }));
   const picture = demo ? '/film/art/tunnel-h.jpg' : '/previews/drive.webp', cover = demo ? '/tools/previews/demo-cover.jpg' : '/previews/drive.webp';
-  const state = { at: demo ? 3 : 6, liked: demo, mode: 'playCycle' as PlayMode, max: false, playing: true, style: 'auto' };
+  const state = { at: demo ? 3 : 6, liked: demo, mode: 'playCycle' as PlayMode, max: false, playing: true };
   const overlay: Overlay = new Overlay({
     onClose: log('close'), onPrev: () => playAt(state.at - 1), onNext: () => playAt(state.at + 1), onSeek: log('seek'), onVolume: log('volume'),
     onTogglePlay: () => { state.playing = !state.playing; overlay.progress(52, 120, state.playing); },
@@ -63,7 +64,7 @@ if (params.has('mv')) {
       { label: state.liked ? '取消喜欢' : '喜欢', run: () => { state.liked = !state.liked; overlay.playState(state.liked, state.mode); } },
       '-',
       { label: '换一种编排', run: log('reroll') },
-      { label: '风格', items: [['auto', '自动'], ['pulse', '律动'], ['ballad', '抒情'], ['word', '字'], ['ink', '墨']].map(([id, name]) => ({ label: name, checked: state.style === id, run: () => { state.style = id; } })) },
+      ...songMenu(config, 1, false, () => log('config')(config)),
       '-',
       { label: '保存当前画面', run: () => overlay.notice('画面已保存', { action: { label: '在文件夹中显示', run: log('reveal') }, hideAfter: 8000 }) },
       { label: '下载 MV…', run: () => overlay.dialog((host, gone) => exportSheet(host, {

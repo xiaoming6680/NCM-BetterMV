@@ -14,10 +14,12 @@ export interface Plate { scene: SceneId; variants: string[] }
 export interface SongTraits { graphic: boolean; lyrics: boolean }
 
 /** Plates built around the sung words. A song without lyrics (pure music) never gets them. */
-export const LYRIC_PLATES: ReadonlySet<SceneId> = new Set<SceneId>(['poster', 'neon', 'kinetic']);
+export const LYRIC_PLATES: ReadonlySet<SceneId> = new Set<SceneId>(['poster', 'neon', 'kinetic', 'scatter']);
 
 export interface Style {
   id: StyleId;
+  /** An automatic playback selection. The four canonical styles are also used as explicit overrides. */
+  automatic?: boolean;
   /** Name shown to users. */
   name: string;
   /** How the plates the styles share are drawn: hard and glowing on the beat, or soft and slow. */
@@ -92,6 +94,7 @@ function pulsePool(s: Section): Plate[] {
     case 'build': case 'pre': return [P('tunnel', 'rush', 'roll', 'wall')];
     // The city powers up on a chorus's first downbeat; choruses take turns opening on it and on the shard wall.
     case 'chorus': return [
+      P('core', 'wide', 'rim', 'bank'), P('rail', 'chase', 'high', 'bank'),
       P('city', 'canyon', 'glide', 'horizon'), P('shatter', 'wall', 'wall-close', 'wall-dutch', 'wall-edge'), P('pillars', 'orbit', 'top', 'low'), P('canvas', 'high', 'chase', 'front'),
       P('kaleido', 'petal', 'spiral'), P('poster', 'stack', 'slab', 'split'), P('kinetic', 'flat', 'tilt'), P('halftone', 'in', 'fine'), P('flip', 'wave', 'burst'), P('particles', 'burst', 'vortex'), P('debug', 'orbit', 'low', 'top'), P('align', 'swing'),
       P('ripple', 'tilt', 'face', 'low'), P('orb', 'orbit', 'close'), P('channel', 'axis', 'roll', 'wall'), P('blackhole', 'edge', 'tilt', 'top'), P('cubes', 'flow', 'roll', 'side'), P('dots', 'flat', 'tilt'),
@@ -102,6 +105,7 @@ function pulsePool(s: Section): Plate[] {
     // black hole, the cubes.
     case 'drop': return [
       P('drive', 'push', 'roll'), P('channel', 'axis', 'roll', 'wall'),
+      P('core', 'wide', 'rim', 'axis', 'bank'), P('rail', 'chase', 'ground', 'high', 'side'),
       P('shatter', 'swarm-a', 'swarm-d', 'swarm-b', 'swarm-c'), P('ripple', 'tilt', 'low'), P('orb', 'close', 'orbit'), P('city', 'canyon', 'glide'), P('kinetic', 'flat', 'tilt'), P('blackhole', 'edge', 'tilt', 'top'), P('cubes', 'flow', 'roll', 'side'),
       P('pillars', 'top', 'orbit'), P('particles', 'burst', 'vortex'), P('kaleido', 'spiral', 'petal'),
       P('menger', 'glide', 'look'), P('sierpinski', 'glide'),
@@ -171,16 +175,16 @@ function wordPool(s: Section): Plate[] {
   switch (s.label) {
     case 'intro': return [P('halftone', 'out', 'in'), P('neon', 'walk', 'up'), P('ridges', 'front', 'low'), P('city', 'high', 'horizon'), P('vinyl', 'top'), P('scope', 'wave'), P('dots', 'flat', 'tilt')];
     case 'outro': return [P('halftone', 'out'), P('neon', 'up', 'walk'), P('ridges', 'drift'), P('city', 'horizon'), P('vinyl', 'top', 'tilt')];
-    case 'build': case 'pre': return [P('kinetic', 'flat', 'tilt'), P('tunnel', 'rush', 'roll')];
+    case 'build': case 'pre': return [P('kinetic', 'flat', 'tilt'), P('scatter', 'flat'), P('tunnel', 'rush', 'roll')];
     case 'chorus': return [
-      P('kinetic', 'flat', 'tilt'), P('city', 'canyon', 'glide', 'horizon'), P('neon', 'walk', 'low', 'up'), P('pillars', 'orbit', 'top', 'low'), P('poster', 'slab', 'stack', 'split'), P('halftone', 'fine', 'in'), P('vinyl', 'groove', 'top', 'tilt'),
+      P('kinetic', 'flat', 'tilt'), P('city', 'canyon', 'glide', 'horizon'), P('neon', 'walk', 'low', 'up'), P('scatter', 'flat'), P('pillars', 'orbit', 'top', 'low'), P('poster', 'slab', 'stack', 'split'), P('halftone', 'fine', 'in'), P('vinyl', 'groove', 'top', 'tilt'),
       P('shatter', 'wall', 'wall-close', 'wall-dutch'), P('flip', 'burst', 'wave'), P('debug', 'orbit', 'top'), P('align', 'swing'),
       P('ripple', 'tilt', 'face'), P('channel', 'axis', 'roll'), P('cubes', 'flow', 'roll', 'side'), P('blackhole', 'edge', 'tilt', 'top'), P('dots', 'flat', 'tilt'),
     ];
     case 'drop': return [P('drive', 'push', 'roll'), P('channel', 'axis', 'roll'), P('kinetic', 'flat', 'tilt'), P('halftone', 'fine'), P('shatter', 'swarm-a', 'swarm-b'), P('ripple', 'tilt', 'low'), P('cubes', 'flow', 'roll', 'side'), P('blackhole', 'edge', 'tilt', 'top')];
     case 'break': case 'bridge': return [P('halftone', 'pan', 'out'), P('neon', 'low', 'up'), P('kinetic', 'flat', 'tilt'), P('ridges', 'front', 'drift'), P('poster', 'split', 'slab'), P('city', 'high', 'horizon'), P('vinyl', 'groove', 'top'), P('pillars', 'orbit'), P('scope', 'wave', 'xy')];
     // Verses take turns opening walking down the street of neon signs and on kinetic type.
-    default: return [P('neon', 'walk', 'low', 'up'), P('kinetic', 'flat', 'tilt'), P('dots', 'flat', 'tilt'), P('city', 'horizon', 'canyon', 'glide', 'high'), P('pillars', 'low', 'orbit'), P('canvas', 'chase', 'high', 'side'), P('vinyl', 'top', 'tilt', 'groove'), P('halftone', 'pan', 'in', 'fine'), P('poster', 'stack', 'slab', 'split'), P('subdivide', 'ball'), P('ripple', 'face', 'tilt')];
+    default: return [P('neon', 'walk', 'low', 'up'), P('scatter', 'flat'), P('kinetic', 'flat', 'tilt'), P('dots', 'flat', 'tilt'), P('city', 'horizon', 'canyon', 'glide', 'high'), P('pillars', 'low', 'orbit'), P('canvas', 'chase', 'high', 'side'), P('vinyl', 'top', 'tilt', 'groove'), P('halftone', 'pan', 'in', 'fine'), P('poster', 'stack', 'slab', 'split'), P('subdivide', 'ball'), P('ripple', 'face', 'tilt')];
   }
 }
 

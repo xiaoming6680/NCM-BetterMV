@@ -9,15 +9,18 @@
 //   LyricLayer — the line drawn into a texture that the plate's own shader prints on its surface (the triangle
 //                wall: the words flip with the triangles and burst apart with them)
 // LyricRig's world mode (`place`) leaves whole cards in the scene. All of them draw a word the same way (paintWord).
+import { animateWord } from './wordEffects.ts';
 import * as THREE from 'three';
-import { textMesh, hasCjk, type Face } from '../render/text.ts';
+import { lyricMesh as textMesh, hasCjk, type Face } from '../render/text.ts';
 import { lastIndex } from '../director/music.ts';
 import type { LyricTrack, LineState } from '../director/lyrics.ts';
 import type { LyricLine } from '../types.ts';
 import type { Palette } from '../render/palette.ts';
 import { tokenize } from '../lyrics/parse.ts';
 import { LyricRig, paintWord, type RigStyle } from './lyricRig.ts';
-import { clamp01, freeGraph, outExpo, smooth, snap } from './types.ts';
+import { wordFlight } from '../director/lyricMotion.ts';
+import { spring } from '../director/spring.ts';
+import { clamp01, freeGraph, outExpo, smooth } from './types.ts';
 
 type TextMesh = THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
 
@@ -62,7 +65,8 @@ function chunkLine(line: LyricLine, index: number): Omit<Chunk, 'ordinal' | 'nex
     if (found >= 0) { at = found + w.text.length; if (hasCjk(w.text) && /\s/.test(line.text[at] ?? ' ')) brk[i] = true; }
     if (MARK_END.test(w.text)) brk[i] = true;
     const next = ws[i + 1];
-    if (next && next.start - w.end > 0.3) brk[i] = true;
+    // A Latin word in a Mandarin phrase used to send the entire phrase through the two-word fallback.
+    if (next && (next.start - w.end > 0.3 || isChar(w.text) !== isChar(next.text))) brk[i] = true;
   });
   const out: Omit<Chunk, 'ordinal' | 'next'>[] = [];
   const push = (idx: number[]) => { if (idx.length) out.push({ line: index, words: idx, start: ws[idx[0]].start, end: ws[idx[idx.length - 1]].end }); };
@@ -122,19 +126,26 @@ function runs(chars: string[]): number[][] {
   return out;
 }
 
-const chunkCache = new WeakMap<LyricTrack, Chunk[]>();
-const lineCache = new WeakMap<LyricTrack, Chunk[]>();
+// Warm-up and playback can share the same lines. During a rapid cut the foreground
+// takes over and the scene sees an empty track. Keep the lookup and its rows together.
+interface ChunkIndex { chunks: Chunk[]; starts: Float64Array }
+const chunkCache = new WeakMap<LyricLine[], ChunkIndex>();
+const lineCache = new WeakMap<LyricLine[], ChunkIndex>();
 /** The song's chunks; `whole`: one per line, all its words (GateOptions.whole). */
 export function chunksOf(lyrics: LyricTrack, whole = false): Chunk[] {
+  return chunkIndex(lyrics, whole).chunks;
+}
+
+function chunkIndex(lyrics: LyricTrack, whole = false): ChunkIndex {
   const cache = whole ? lineCache : chunkCache;
-  let c = cache.get(lyrics);
+  let c = cache.get(lyrics.lines);
   if (!c) {
-    let n = 0;
     const all = whole
       ? lyrics.lines.flatMap((l, i) => (l.words.length ? [{ line: i, words: l.words.map((_, j) => j), start: l.words[0].start, end: l.words[l.words.length - 1].end }] : []))
       : lyrics.lines.flatMap((l, i) => chunkLine(l, i));
-    c = all.map((x, i) => ({ ...x, ordinal: n++, next: all[i + 1]?.start ?? Infinity }));
-    cache.set(lyrics, c);
+    const chunks = all.map((x, i) => ({ ...x, ordinal: i, next: all[i + 1]?.start ?? Infinity }));
+    c = { chunks, starts: Float64Array.from(chunks, chunk => chunk.start) };
+    cache.set(lyrics.lines, c);
   }
   return c;
 }
@@ -207,7 +218,7 @@ export class LyricGates {
   readonly group = new THREE.Group();
   private signs = new Map<number, Sign>();
   private banners = new Map<number, Banner>();
-  private starts: Float64Array | null = null;
+  private index?: ChunkIndex;
   private color = new THREE.Color();
   /** What the frame has room for, when narrower than the plate's `maxW` (setWidth). */
   private width: { sign: number; banner: number } | null = null;
@@ -225,6 +236,10 @@ export class LyricGates {
     const w = this.width;
     if (w && Math.abs(w.sign - sign) <= sign * 0.02 && Math.abs(w.banner - banner) <= banner * 0.02) return;
     this.width = { sign, banner };
+    this.clear();
+  }
+
+  private clear(): void {
     for (const s of this.signs.values()) dispose(s.root);
     this.signs.clear();
     for (const b of this.banners.values()) dispose(b.root);
@@ -347,15 +362,20 @@ export class LyricGates {
   update(lyrics: LyricTrack, t: number, energy: number,
     gate: (c: Chunk, t: number, root: THREE.Object3D) => number,
     banner?: (state: LineState, t: number, root: THREE.Object3D) => number): void {
-    const chunks = chunksOf(lyrics, this.opts.whole);
-    const starts = this.starts ??= Float64Array.from(chunks, c => c.start);
+    const index = chunkIndex(lyrics, this.opts.whole);
+    if (index !== this.index) {
+      this.clear();
+      this.index = index;
+    }
+    const { chunks, starts } = index;
+    if (!chunks.length && !lyrics.lines.length) return;
     const linger = this.opts.linger ?? 2;
     const live = new Set<number>(), states = new Map<number, LineState>();
     const hook = this.opts.style === 'hook';
     for (let i = lastIndex(starts, t + 0.1); i >= 0; i--) {
       const c = chunks[i];
       if (c.start < t - linger - 12) break;
-      if (c.end + linger < t) continue;
+      if (c.end + linger < t || c.end <= lyrics.sceneStart || t > c.end + 2.5) continue;
       const line = lyrics.lines[c.line];
       const sign = this.signs.get(c.ordinal) ?? this.signs.set(c.ordinal, this.buildSign(c, line)).get(c.ordinal)!;
       live.add(c.ordinal);
@@ -366,6 +386,10 @@ export class LyricGates {
       sign.root.visible = fade > 0.002;
       if (!sign.root.visible) continue;
       const st = states.get(c.line) ?? states.set(c.line, lyrics.state(c.line, t)).get(c.line)!;
+      // A sign is mounted in the scene. Preserve its anchor and move only
+      // a fraction of a glyph along the plane, never through the surface.
+      const drift = lyrics.motion(st, !hook);
+      sign.root.translateY(drift.y * this.opts.em * 4 * sign.root.scale.y);
       for (const g of sign.glyphs) {
         const look = paintWord(st.words[g.word], g.word, this.opts.style, this.palette, energy, 0, this.color, this.opts.onLight);
         g.mesh.visible = !!look;
@@ -373,10 +397,13 @@ export class LyricGates {
         // Hook words slam in from a little bigger and nearer, growing about their middle.
         const sc = hook ? 1 + (1 - look.k) * 0.4 : 1;
         g.mesh.scale.setScalar(sc * g.mesh.userData.baseScale);
-        g.mesh.position.set(g.x - (g.centred ? 0 : ((sc - 1) * g.w) / 2), g.y, (1 - look.k) * this.opts.em * (hook ? 1.4 : 0.2));
+        const path = wordFlight(drift.cue, g.word, st.words[g.word].age, st.exit);
+        const reach = this.opts.em * .68;
+        g.mesh.position.set(g.x - (g.centred ? 0 : ((sc - 1) * g.w) / 2) + reach*path.x, g.y + reach*path.y, (1 - look.k) * this.opts.em * (hook ? 1.4 : 0.2));
         g.mesh.rotation.z = g.rot;
         g.mesh.material.color.copy(this.color);
-        g.mesh.material.opacity = look.opacity * fade;
+        g.mesh.material.opacity = look.opacity * fade * (1 - smooth((t - c.end - 2) / 0.5));
+        animateWord(g.mesh, st.words[g.word], this.opts.onLight);
       }
     }
     for (const [k, s] of this.signs) if (!live.has(k)) { dispose(s.root); this.signs.delete(k); }
@@ -394,6 +421,8 @@ export class LyricGates {
         const fade = banner(s, t, b.root) * (1 - s.exit);
         b.root.visible = fade > 0.002;
         if (!b.root.visible) continue;
+        const drift = lyrics.motion(s, !hook);
+        b.root.translateY(drift.y * this.opts.trans.em * 7 * b.root.scale.y);
         const n = b.chars.length;
         b.chars.forEach((g, i) => {
           const k = revealAt(s, i, n);
@@ -584,24 +613,27 @@ export class LyricOrbit {
     for (const st of states) {
       const b = this.lines.get(st.index) ?? this.lines.set(st.index, this.build(st)).get(st.index)!;
       // A leaving line turns on, the way the sung words went, by a quarter circle as it fades.
-      const away = snap(st.exit) * Math.PI * 0.5;
+      const drift = lyrics.motion(st, o.style === 'poem');
+      const away = drift.lift * Math.PI * .5 + drift.x * 1.4;
       const turn = this.turn(b, st, anchorAt) + (flat ? away : -away);
       b.glyphs.forEach((g, gi) => {
         const wi = b.word[gi];
         const look = paintWord(st.words[wi], wi, o.style, this.palette, energy, st.exit, this.color);
         g.mesh.visible = !!look;
         if (!look) return;
-        const lift = (1 - look.k) * o.em * (o.style === 'hook' ? 0.8 : 0.15);
+        const path = wordFlight(drift.cue, wi, st.words[wi].age, st.exit);
+        const around = turn + path.x * Math.min(.7, 3*o.em/r);
+        const lift = ((1 - look.k) * (o.style === 'hook' ? .8 : .15) + path.y) * o.em;
         let vis = 1;
         if (flat) {
-          const th = turn - g.s / r, rr = r + lift;
+          const th = around - g.s / r, rr = r + lift;
           g.mesh.position.set(rr * Math.cos(th), rr * Math.sin(th), 0);
           g.mesh.rotation.set(0, 0, th - Math.PI / 2);
           // Far round from the top (a long line), it fades rather than run upside down into the other end.
           vis = 1 - smooth((Math.abs(th - Math.PI / 2) - 2.3) / 0.6);
           if (view && vis > 0) vis *= this.edge(g.mesh.position, b.root, view);
         } else {
-          const th = turn + g.s / r, rr = r + lift;
+          const th = around + g.s / r, rr = r + lift;
           g.mesh.position.set(rr * Math.sin(th), 0, rr * Math.cos(th));
           g.mesh.rotation.set(0, th, 0);
           vis = smooth((Math.cos(th - now) + 0.15) / 0.5);
@@ -610,6 +642,7 @@ export class LyricOrbit {
         g.mesh.scale.setScalar(o.style === 'hook' ? 1 + (1 - look.k) * 0.4 : 1);
         g.mesh.material.color.copy(this.color);
         g.mesh.material.opacity = look.opacity * vis;
+        animateWord(g.mesh, st.words[wi]);
       });
       const tr = o.trans, n = b.trans.length;
       if (!tr) continue;
@@ -761,15 +794,16 @@ export class LyricRing {
     this.bands.length = 0;
     for (const st of states) {
       const b = this.lines.get(st.index) ?? this.lines.set(st.index, this.build(st)).get(st.index)!;
-      // Up out of the middle over the 0.45 s before the line (snap: it settles, it doesn't land), a slow swell while
-      // it is sung, then on outwards, faster and faster, as it leaves.
-      const come = snap((st.age + 0.45) / 0.45), shown = smooth((st.age + 0.5) / 0.15) * (1 - st.exit);
-      const size = (0.35 + 0.65 * come) * (1 + Math.min(0.08, 0.02 * Math.max(0, st.age))) * (1 + 0.6 * st.exit * st.exit);
+      // The ring and the mask under both text rows use the same radius.
+      const drift = lyrics.motion(st, o.style === 'poem');
+      const come = spring(st.age + .45, .56, .19), shown = smooth((st.age + .5) / .15) * (1 - st.exit);
+      const size = (.35 + .65*come) * (1 + drift.y + .6*drift.lift);
       b.root.scale.setScalar(size);
       b.root.updateMatrixWorld(true);
       const rowR = [R, R - 1.3 * o.em * b.scale];
       for (const g of b.glyphs) {
-        const r = rowR[g.row], th = Math.PI / 2 - (g.x - b.rows[g.row] / 2) * b.scale / r;
+        const path = wordFlight(drift.cue, g.word, st.words[g.word].age, st.exit);
+        const r = rowR[g.row] + path.y * o.em * b.scale, th = Math.PI / 2 - (g.x - b.rows[g.row] / 2) * b.scale / r + path.x*.36;
         g.mesh.position.set(r * Math.cos(th), r * Math.sin(th), 0);
         g.mesh.rotation.set(0, 0, th - Math.PI / 2);
         const look = paintWord(st.words[g.word], g.word, o.style, this.palette, energy, st.exit, this.color);
@@ -789,6 +823,7 @@ export class LyricRing {
         if (opacity > 0.004) opacity *= this.edge(g.mesh, camera);
         g.mesh.material.opacity = opacity;
         g.mesh.visible = opacity > 0.004;
+        animateWord(g.mesh, st.words[g.word]);
       }
       const span = Math.max(...b.rows.map((l, k) => (l * b.scale) / 2 / rowR[k])) + 0.08;
       this.bands.push({ rIn: (rowR[b.rows.length - 1] - 0.62 * o.em * b.scale) * size, rOut: (R + 0.62 * o.em * b.scale) * size, angle: Math.PI / 2, span, k: shown });

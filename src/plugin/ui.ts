@@ -3,19 +3,28 @@
 // what slides over it, grouped lists for the settings.
 import { STYLES, type StyleId } from '../style/style.ts';
 import type { LookId, SceneId } from '../scenes/types.ts';
-import { LOOKS, SCENE_GROUPS, SCENES } from '../scenes/catalog.ts';
+import { LOOKS, SCENE_GROUPS, SCENE_NAME, SCENES } from '../scenes/catalog.ts';
 import { SECTION_LABELS, type Section } from '../types.ts';
 import { installPack, removePack, watchPack, type PackState } from './aligner.ts';
 import type { PlayMode } from './client.ts';
 import { appIcon, icon, type IconName } from './icons.ts';
 import { canRestart, checkUpdate, installUpdate, openPage, restartNetEase, VERSION, watchUpdate, type UpdateState } from './update.ts';
 import { updateWindowOn } from './updatePrompt.ts';
+import { springFrames } from '../director/spring.ts';
 import { ensureStyles } from './uiStyle.ts';
 import { OBS_PORT } from '../obs/snapshot.ts';
 import { obsSettings } from './obsSettings.ts';
+import { rendererName, type FrameSample, type PlaybackMeter } from './performance.ts';
 import { ask, Menu, Notice, type AskOptions, type MenuEntry, type NoticeOptions } from './menu.ts';
+import { readSongs, saveSong, timingOf, type SongOptions } from './songOptions.ts';
+import { availableFont, FONT_NAMES, FONT_PAGES } from './lyricFonts.ts';
+import { PRESETS, fontPreset, loadFonts, type FontPreset } from '../render/text.ts';
 
 export interface Config {
+  songs: Record<string, SongOptions>;
+  lyricFont: FontPreset;
+  musicLayer: boolean;
+  wordEffects: boolean;
   style: 'auto' | StyleId;
   /** auto: 高, with fewer pixels while the GPU can't keep up (src/app/governor.ts). */
   quality: 'auto' | 'high' | 'mid' | 'low';
@@ -81,6 +90,10 @@ export const isRecordingKeys = () => recordingKeys;
 
 export function loadConfig(): Config {
   return {
+    songs: readSongs(plugin.getConfig('songs', '{}')),
+    lyricFont: fontPreset(plugin.getConfig('lyricFont', 'scene')),
+    musicLayer: plugin.getConfig<boolean>('musicLayer', true) as unknown !== false,
+    wordEffects: plugin.getConfig<boolean>('wordEffects', true) as unknown !== false,
     style: plugin.getConfig('style', 'auto' as Config['style']),
     quality: plugin.getConfig('quality', 'auto' as Config['quality']),
     latencyMs: Number(plugin.getConfig('latencyMs', 0)) || 0,
@@ -128,7 +141,7 @@ export interface SongInfo { name: string; artists: string[]; cover: string | nul
 /** A track of NetEase's play list. */
 export interface QueueTrack { name: string; artists: string[]; duration: number }
 /** How the MV shows the song: its style, why it was chosen (null: chosen by hand), its tempo, the lyrics' word times. */
-export interface MvInfo { style: string; why: string | null; bpm?: number; lyrics: 'aligning' | 'aligned' | null }
+export interface MvInfo { style: string; why: string | null; bpm?: number; lyrics: 'aligning' | 'aligned' | 'fallback' | null }
 /** What the waiting view says besides its line: how far along (0..1), or that it failed. */
 export interface StatusOptions {
   progress?: number;
@@ -154,8 +167,8 @@ function play(e: Element | null | undefined, frames: Keyframe[], opts: KeyframeA
 }
 /** Things arriving one after another: each rises a few px and fades in, `step` ms apart. */
 function arrive(items: Element[], step = 35, delay = 40, rise = 10): void {
-  items.forEach((e, i) => play(e, [{ opacity: 0, transform: `translateY(${rise}px)` }, { opacity: 1, transform: 'none' }],
-    { duration: 420, delay: delay + i * step, easing: EASE, fill: 'backwards' }));
+  const frames = springFrames(p => ({ opacity: Math.min(1, p), transform: `translateY(${rise*(1-p)}px)` }), .24);
+  items.forEach((e, i) => play(e, frames, { duration: 660, delay: delay + i * step, fill: 'backwards' }));
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -636,7 +649,10 @@ export class Overlay {
 
   /** Open the settings (built anew, so they show the settings as they are now) or the play list, in place of the other. */
   openPanel(which: 'settings' | 'queue' = 'settings'): void {
-    if (this.open === 'settings') hideSketch();
+    if (this.open === 'settings') {
+      hideSketch();
+      this.panelBody.firstElementChild?.dispatchEvent(new Event('bmv-dispose'));
+    }
     this.open = which;
     const body = this.panelBody;
     body.textContent = '';
@@ -689,7 +705,10 @@ export class Overlay {
 
   closePanel(): void {
     if (!this.open) return;
-    if (this.open === 'settings') hideSketch();
+    if (this.open === 'settings') {
+      hideSketch();
+      this.panelBody.firstElementChild?.dispatchEvent(new Event('bmv-dispose'));
+    }
     this.open = null;
     if (this.panel.classList.contains('is-open')) {
       this.panel.classList.remove('is-open');
@@ -718,7 +737,9 @@ export class Overlay {
       if (!a.width || !b.width) return;
       const dx = stretch ? a.left - b.left : a.right - b.right, sx = stretch ? a.width / b.width : 1;
       if (Math.abs(dx) < 0.5 && Math.abs(sx - 1) < 0.001) return;
-      e.animate([{ transform: `translateX(${dx}px) scaleX(${sx})` }, { transform: 'none' }], { duration: 450, easing: EASE });
+      play(e, springFrames(p => ({
+        transform: `translateX(${dx*(1-p)}px) scaleX(${1+(sx-1)*(1-p)})`,
+      }), 0), { duration: 780 });
     });
   }
 
@@ -852,6 +873,14 @@ export class Overlay {
     if (this.root !== document.body.lastElementChild) document.body.appendChild(this.root);
     const was = this.root.style.display === 'block';
     this.root.style.display = 'block';
+    // Keep the underlying lyrics visible through the opening fade. RNP is another full-window
+    // animation layer and otherwise still lays out and paints beneath the opaque MV.
+    // Playback can mount RNP after the MV has opened. The CSS selector also matches
+    // late mounts and replacements, without polling or observing the whole document.
+    window.clearTimeout(this.coverLyrics);
+    this.coverLyrics = window.setTimeout(() => {
+      if (this.visible && this.root.isConnected) document.body.classList.add('bmv-covers-rnp');
+    }, 320);
     if (!was) play(this.root, [{ opacity: 0 }, { opacity: 1 }], { duration: 320, easing: 'ease-out' });
     this.wake();
     // A newer version found by the daily check is offered here (or on the settings page, whichever comes first).
@@ -866,6 +895,7 @@ export class Overlay {
         v.style.cssText = `position:absolute;left:-10000px;top:0;width:${PANEL}px;visibility:hidden;pointer-events:none`;
         this.root.append(v);
         void v.offsetHeight;
+        v.dispatchEvent(new Event('bmv-dispose'));
         v.remove();
       }, 1200);
       // And the right click's menu with its submenus (in NetEase the style submenu's first showing stalled the menu).
@@ -874,11 +904,14 @@ export class Overlay {
       }, 1800);
     }
   }
+  private coverLyrics = 0;
   private warmed = false;
   hide(): void {
     this.closePanel();
     this.menu.close(true);
     this.visible = false;
+    window.clearTimeout(this.coverLyrics);
+    document.body.classList.remove('bmv-covers-rnp');
     updateWindowOn('mv', null);
     const r = this.root;
     if (typeof r.animate !== 'function' || r.style.display !== 'block') { r.style.display = 'none'; return; }
@@ -918,7 +951,8 @@ export class Overlay {
     if (!l.classList.contains('is-on')) {
       this.loadSince = performance.now();
       if (this.hasSong) {
-        play(this.loadArt, [{ opacity: 0, transform: 'scale(.94)' }, { opacity: 1, transform: 'none' }], { duration: 600, easing: EASE, fill: 'backwards' });
+        play(this.loadArt, springFrames(p => ({ opacity: Math.min(1, p), transform: `scale(${.88+.12*p})` }), .31),
+          { duration: 900, fill: 'backwards' });
         arrive([this.loadTitle, this.loadArtist, this.loadDim.parentElement!, this.loadStep.parentElement!], 60, 120, 8);
       }
     }
@@ -995,9 +1029,10 @@ export class Overlay {
       s.append(info.style);
       if (info.bpm) s.append(el('span', '', `${Math.round(info.bpm)} BPM`));
       if (info.lyrics === 'aligning') s.append(el('span', '', '正在对齐歌词'));
+      if (info.lyrics === 'fallback') s.append(el('span', '', '对齐不可用，已用原时间'));
       s.title = [
         `风格：${info.style}（${info.why ? `自动选择，${info.why}` : '手动指定'}）`,
-        info.lyrics === 'aligning' ? '歌词：正在按音频对齐' : info.lyrics === 'aligned' ? '歌词：已按音频对齐' : '',
+        info.lyrics === 'aligning' ? '歌词：正在按音频对齐' : info.lyrics === 'aligned' ? '歌词：已按音频对齐' : info.lyrics === 'fallback' ? '歌词：音频对齐不可用，保留原时间' : '',
       ].filter(Boolean).join('\n');
     }
     this.fit();
@@ -1013,9 +1048,9 @@ export class Overlay {
       l.style.visibility = liked === null ? 'hidden' : 'visible';
       l.innerHTML = icon(liked ? 'heartFill' : 'heart', 20);
       if (typeof was === 'boolean' && typeof liked === 'boolean') {
-        play(l.firstElementChild, liked
-          ? [{ transform: 'scale(.7)' }, { transform: 'scale(1.22)', offset: 0.45 }, { transform: 'none' }]
-          : [{ transform: 'scale(.8)' }, { transform: 'none' }], { duration: liked ? 380 : 220, easing: 'ease-out' });
+        play(l.firstElementChild, springFrames(p => ({
+          transform: `scale(${liked ? .45+.55*p : .8+.2*p})`,
+        }), liked ? .45 : 0), { duration: liked ? 620 : 340 });
       }
       l.classList.toggle('is-quiet', !liked);
       l.classList.toggle('is-liked', !!liked);
@@ -1044,7 +1079,9 @@ export class Overlay {
       const swap = this.playing !== null;
       this.playing = playing;
       this.playEl.innerHTML = icon(playing ? 'pause' : 'play', 30);
-      if (swap) play(this.playEl.firstElementChild, [{ opacity: 0.2, transform: 'scale(.6)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: EASE });
+      if (swap) play(this.playEl.firstElementChild, springFrames(p => ({
+        opacity: Math.min(1, .2 + .8*p), transform: `scale(${.6+.4*p})`,
+      }), .34), { duration: 430 });
       this.root.classList.toggle('is-playing', playing);
     }
     if (this.dragging || !duration) return;
@@ -1194,6 +1231,8 @@ function hostIsDark(view: HTMLElement): boolean {
 
 /** What the settings page shows about the running plugin, from outside the view. */
 export interface SettingsStatus {
+  device?: () => string;
+  meter?: PlaybackMeter;
   /** The client's song cache folder; null when none was found, undefined while NetEase's modules aren't found yet. */
   cacheDir?: () => Promise<string | null | undefined>;
 }
@@ -1205,14 +1244,9 @@ function gpuInfo(): { webgl2: boolean; name: string } {
   try {
     const gl = document.createElement('canvas').getContext('webgl2');
     if (!gl) return (gpu = { webgl2: false, name: '' });
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const raw = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+    const name = rendererName(gl);
     gl.getExtension('WEBGL_lose_context')?.loseContext();
-    // “ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Ti Laptop GPU (0x00002F58) Direct3D11 vs_5_0 ps_5_0, D3D11)” → the model.
-    const m = raw.match(/^ANGLE \([^,]*, (.+?)(?: \(0x[0-9a-f]+\))?(?: Direct3D[^,]*)?, [^,]*\)$/i);
-    // (Without the trademark marks, a trailing “GPU” and “NVIDIA” before its own brands, it fits the status row's line.)
-    const name = (m ? m[1] : raw).replace(/\((?:R|TM)\)/gi, '').replace(/\s+GPU$/i, '').replace(/^NVIDIA (?=GeForce|Quadro|RTX|TITAN)/i, '').trim();
-    return (gpu = { webgl2: true, name: name.slice(0, 64) });
+    return (gpu = { webgl2: true, name });
   } catch { return (gpu = { webgl2: false, name: '' }); }
 }
 
@@ -1224,7 +1258,7 @@ type PageId = 'start' | 'picture' | 'perf' | 'lyrics' | 'scenes' | 'looks' | 'ke
  * what is tuned while watching leads to them, and the panel's header takes a section's title and a back button
  * (the view says so with a `bmv-nav` event). `preview` gives a scene's sketch (an image URL), or null when there is none.
  */
-export function settingsView(config: Config, onChange: (c: Config) => void, preview: (id: string) => Promise<string | null>, compact = false, song?: { id: number; name: string }, actions: { reroll?: () => void } = {}, status: SettingsStatus = {}): HTMLElement {
+export function settingsView(config: Config, onChange: (c: Config) => void, preview: (id: string) => Promise<string | null>, compact = false, song?: { id: number; name: string }, actions: { reroll?: () => void; fonts?: () => Promise<void> } = {}, status: SettingsStatus = {}): HTMLElement {
   ensureStyles();
   const view = el('div', 'bmv-ui bmv-set ' + (compact ? 'is-compact' : 'is-page'));
   view.dataset.bmvSettings = '';
@@ -1304,7 +1338,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
     paint();
     return g;
   };
-  const toggle = (key: 'button' | 'controls' | 'prefetch' | 'autoUpdate', label: string) => {
+  const toggle = (key: 'button' | 'controls' | 'prefetch' | 'autoUpdate' | 'wordEffects' | 'musicLayer', label: string) => {
     const b = el('button', 'bmv-switch');
     b.setAttribute('role', 'switch');
     b.setAttribute('aria-label', label);
@@ -1372,7 +1406,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   // the home) leaves out the longer notes, which their section has.
   const styleRow = (host: HTMLElement, brief = false) => {
     const note = el('div', '', STYLE_NOTE[config.style]);
-    return row(host, '风格', segmented('style', [['auto', '自动'], ['pulse', '律动'], ['ballad', '抒情'], ['word', '字'], ['ink', '墨']], () => { note.textContent = STYLE_NOTE[config.style]; }), undefined, brief ? undefined : note);
+    return row(host, '默认风格', segmented('style', [['auto', '自动'], ['pulse', '律动'], ['ballad', '抒情'], ['word', '字'], ['ink', '墨']], () => { note.textContent = STYLE_NOTE[config.style]; }), undefined, brief ? undefined : note);
   };
   // Picture delay, no slider: − and + step 10 ms (held, they repeat), the number can be typed, and back to zero.
   const latencyRow = (host: HTMLElement, brief = false) => row(host, '画面延迟', msStepper(() => config.latencyMs, ms => { config.latencyMs = ms; plugin.setConfig('latencyMs', ms); onChange(config); },
@@ -1399,12 +1433,30 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
     }, -3000, 3000, 50, '歌词提前 50 ms', '歌词推后 50 ms'), brief ? '仅对这首歌生效' : undefined,
     brief ? undefined : `仅对“${s.name}”生效，歌词晚于演唱时调小`);
   };
+  const songRow = (host: HTMLElement, id: number, kind: 'style' | 'timing') => {
+    const ctl = el('div', 'bmv-segc');
+    const style = kind === 'style';
+    const entries: Array<[string, string, SongOptions]> = style
+      ? [['global', '跟随', { style: undefined }], ...Object.values(STYLES).map((s): [string, string, SongOptions] => [s.id, s.name, { style: s.id }])]
+      : [['auto', '自动', { timing: undefined }], ['original', '网易云', { timing: 'original' }], ['audio', '音频对齐', { timing: 'audio' }]];
+    for (const [value, name, patch] of entries) {
+      const b = el('button', '', name);
+      b.onclick = () => { saveSong(config, id, patch); sync(); onChange(config); };
+      const paint = () => b.setAttribute('aria-pressed', String(value === (style ? config.songs[id]?.style ?? 'global' : timingOf(config, id))));
+      synced.push(paint);
+      paint();
+      ctl.append(b);
+    }
+    return row(host, style ? '本曲风格' : '逐字时间', ctl, undefined,
+      style ? undefined : '自动优先用网易云逐字时间。音频对齐需要对齐包，失败时保留原时间。');
+  };
   const QUALITY_NAME: Record<Config['quality'], string> = { auto: '自动', high: '高', mid: '中', low: '低' };
 
   page('picture', '画面', () => (config.style === 'auto' ? '自动' : STYLES[config.style].name));
   const picture = group(section('画面'));
   styleRow(picture);
   row(picture, '画面编排', segmented('arrange', [['random', '每次不同'], ['fixed', '固定']]), '再次播放时是否重新编排');
+  row(picture, '音乐前景', toggle('musicLayer', '音乐前景'), '律动风格中，频谱、波形和拍点随音乐进出。强拍时频谱环绕晶体或暗星，快切时歌词保持连贯');
   latencyRow(picture);
 
   page('perf', '性能', () => `${QUALITY_NAME[config.quality]}画质` + (config.fpsCap ? `，${config.fpsCap} 帧` : ''));
@@ -1412,6 +1464,38 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   qualityRow(perf);
   row(perf, '帧率上限', segmented('fpsCap', [[0, '不限'], [240, '240'], [120, '120'], [60, '60'], [30, '30']]), undefined, '30 帧可明显降低显卡占用');
   row(perf, '提前分析下一首', toggle('prefetch', '提前分析下一首'), '切歌时无需等待，会占用部分 CPU');
+
+  let refreshPerformance = () => {};
+  if (status.meter) {
+    const stats = status.meter;
+    const info = group(section('运行记录', undefined, '页面刷新和 MV 绘制按秒统计。持续低帧和绘制异常会保留到网易云退出。'));
+    const field = (title: string) => {
+      const detail = el('div', 'bmv-perf-detail');
+      row(info, title, el('span'), undefined, detail);
+      return (value: string) => { if (detail.textContent !== value) detail.textContent = value; };
+    };
+    const device = field('MV 渲染设备'), live = field('当前表现'), recent = field('最近一次持续低帧');
+    const fault = field('最近一次绘制异常');
+    const format = (s: FrameSample) => [
+      s.state, '页面 ' + s.page + ' 次/秒', 'MV ' + s.drawn + ' 帧/秒', '页面最长间隔 ' + s.gap + ' ms',
+      ...(s.state === '播放中' ? ['绘制最长间隔 ' + s.drawGap + ' ms', '进度最长间隔 ' + s.progressGap + ' ms'] : []),
+      ...(s.cpuMs === null ? [] : ['MV 主线程 ' + s.cpuMs + ' ms/帧']),
+      ...(s.gpuMs === null ? [] : ['GPU ' + s.gpuMs + ' ms/帧']),
+      s.cap ? '上限 ' + s.cap + ' 帧' : '不限帧', ...(s.ahead ? ['正在分析下一首'] : []),
+    ].join(' · ');
+    refreshPerformance = () => {
+      device(status.device?.() || '打开 MV 后显示');
+      live(stats.current ? format(stats.current) : compact ? '等待采样…' : '请在 MV 页面查看实时数据');
+      const f = stats.fault;
+      fault(f ? [new Date(f.at).toLocaleTimeString(), Number.isFinite(f.time) ? clock(f.time) : '', f.scene && SCENE_NAME[f.scene],
+        f.type, '连续 ' + f.count + ' 帧'].filter(Boolean).join(' · ') : '本次启动以来未记录到');
+      const last = stats.incident;
+      recent(last ? new Date(last.at).toLocaleTimeString() + ' · ' + last.device + '\n' + format(last) : '本次启动以来未记录到');
+    };
+  }
+  let perfTimer = 0;
+  const stopPerf = () => { window.clearInterval(perfTimer); perfTimer = 0; };
+  view.addEventListener('bmv-dispose', stopPerf, { once: true });
 
   const keysPage = page('keys', '界面与快捷键', () => keyLabel(config.keys.toggle));
   const shell = group(section('界面'));
@@ -1422,7 +1506,63 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   let packState: PackState = { kind: 'checking' };
   page('lyrics', '歌词与对齐', () => (packState.kind === 'ready' ? '对齐包已安装' : packState.kind === 'installing' ? '正在下载对齐包' : packState.kind === 'outdated' ? '对齐包需要更新' : '对齐包未安装'));
   const words = group(section('歌词与对齐'));
-  if (song) lyricDelayRow(words, song);
+  if (song) { songRow(words, song.id, 'timing'); lyricDelayRow(words, song); }
+  row(words, '关键词动效', toggle('wordEffects', '关键词动效'), '随词出现冰晶、闪电、水波、心跳等效果');
+  const retryFonts = link('重新检测', () => void checkFonts());
+  const fontSection = section('歌词字体', retryFonts);
+  const fontGrid = el('div', 'bmv-font-grid');
+  const missing = el('div', 'bmv-font-missing');
+  fontSection.append(fontGrid, missing);
+  const fontIds = Object.keys(FONT_NAMES) as FontPreset[];
+  const choices = fontIds.map(id => {
+    const b = el('button', '', FONT_NAMES[id]);
+    b.dataset.value = id;
+    if (id !== 'scene') {
+      b.style.fontFamily = PRESETS[id];
+      b.disabled = true;
+    }
+    b.onclick = () => {
+      if (config.lyricFont === id) return;
+      config.lyricFont = id;
+      plugin.setConfig('lyricFont', id);
+      sync();
+      onChange(config);
+    };
+    fontGrid.append(b);
+    return b;
+  });
+  synced.push(() => choices.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.value === config.lyricFont))));
+  let checking = false;
+  async function checkFonts() {
+    if (checking) return;
+    checking = true;
+    retryFonts.disabled = true;
+    retryFonts.textContent = '检测中…';
+    try {
+      // The full settings page can be opened before the first MV.
+      await (actions.fonts?.() ?? loadFonts('/fonts/')).catch(() => {});
+      const ready = await Promise.all(fontIds.map(availableFont));
+      missing.replaceChildren();
+      fontIds.forEach((id, i) => {
+        const choice = choices[i];
+        choice.disabled = !ready[i];
+        choice.title = ready[i] ? FONT_NAMES[id] : FONT_NAMES[id] + '不可用';
+        if (ready[i] || id === 'scene') return;
+        const note = el('div', 'bmv-font-help');
+        const label = id === 'pingfang' ? '未检测到苹方，可用思源黑体替代' : FONT_NAMES[id] + '不可用';
+        const action = id === 'pingfang' ? '苹果说明' : id === 'song' ? '下载指南' : '下载';
+        const a = link(action, () => openPage(FONT_PAGES[id]));
+        a.setAttribute('aria-label', FONT_NAMES[id] + action);
+        note.append(el('span', '', label), a);
+        missing.append(note);
+      });
+      if (missing.childElementCount) missing.append(el('div', 'bmv-row-sub', '缺少的字体会自动替换。可选内置字体，或安装后重新检测。'));
+    } finally {
+      retryFonts.disabled = false;
+      checking = false;
+      retryFonts.textContent = '重新检测';
+    }
+  }
   // The MV page's panel is built anew each time it opens, so an old one stops listening once it is gone; BetterNCM's
   // page is built once, at startup before anyone opens it (its plugin list asks every plugin for its page then), and
   // kept: it follows every change.
@@ -1434,6 +1574,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       first = false;
       render(s);
     });
+    if (compact) view.addEventListener('bmv-dispose', stop, { once: true });
   };
   const meter = (label: string, part: number) => {
     const box = el('div', 'bmv-pack-progress');
@@ -1543,10 +1684,10 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   pack.style.margin = '0';
   packInto(pack, true);
   row(words, '对齐包', pack, undefined,
-    '按音频识别每首歌的节拍和鼓点，并为只有逐句歌词的歌曲对齐每个字的演唱时间。在本机运行，每首歌首次播放时分析数秒至半分钟。');
+    '按音频识别节拍、鼓点和逐字时间。已有逐字时间的歌可在 MV 页选择重新对齐。在本机运行，每首歌首次播放时分析数秒至半分钟。');
 
   let updateState: UpdateState = { kind: 'idle' };
-  watchUpdate(st => { updateState = st; });
+  follow(watchUpdate, st => { updateState = st; });
   const fresh = () => updateState.kind === 'available' || updateState.kind === 'ready' || updateState.kind === 'downloading' || updateState.kind === 'installing';
   page('update', '更新', () => (updateState.kind === 'available' || updateState.kind === 'downloading' || updateState.kind === 'installing' ? `新版本 ${updateState.release.version}`
     : updateState.kind === 'ready' ? '重启后生效' : VERSION), fresh);
@@ -1565,6 +1706,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   // 直播: the OBS output (src/plugin/obsSettings.ts), its rows from the same building blocks.
   const live = page('live', '直播');
   const obsUi = obsSettings({ section, group, row, button, link, sync }, config, onChange);
+  if (compact) view.addEventListener('bmv-dispose', obsUi.dispose, { once: true });
   live.value = obsUi.value;
   synced.push(obsUi.paint);
 
@@ -1718,7 +1860,8 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
     s.title.textContent = info.name;
     if (isOff) s.title.append(el('span', 'bmv-card-badge', '已关闭'));
     s.note.textContent = info.note;
-    const chosen = config.style === 'auto' ? null : STYLES[config.style].name;
+    const active = song && config.songs[song.id]?.style || config.style;
+    const chosen = active === 'auto' ? null : STYLES[active].name;
     s.foot.textContent = `用于：${by.join('、') || '无'}` + (chosen && !by.includes(chosen) ? `（当前风格“${chosen}”不使用）` : '');
     s.img.style.visibility = 'hidden';
     s.blank.textContent = '';
@@ -1773,7 +1916,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       });
       b.onclick = () => {
         flip(info, b);
-        if (!isOff(info)) play(check, [{ transform: 'scale(.4)' }, { transform: 'none' }], { duration: 260, easing: EASE });
+        if (!isOff(info)) play(check, springFrames(p => ({ transform: `scale(${.4+.6*p})` }), .38), { duration: 480 });
       };
       b.onmouseenter = () => card(info, b);
       b.onmouseleave = () => hideSketch();
@@ -1820,7 +1963,15 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
     for (const c of keyCaps(combo)) k.append(el('span', 'bmv-kbd', c));
     return k;
   };
-  const shown = (root: HTMLElement) => play(root, [{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+  const shown = (root: HTMLElement) => {
+    stopPerf();
+    if (root.dataset.page === 'perf' && status.meter) {
+      refreshPerformance();
+      if (compact) perfTimer = window.setInterval(refreshPerformance, 1000);
+    }
+    if (root.dataset.page === 'lyrics') void checkFonts();
+    play(root, [{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
+  };
   const ORDER: PageId[] = ['start', 'picture', 'perf', 'lyrics', 'scenes', 'looks', 'keys', 'live', 'update'];
   const inOrder = (a: Page, b: Page) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id);
 
@@ -1864,7 +2015,8 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
     updateInto(ver.r, ver.ctl, ver.sub, ver.set);
     checkStatus = () => {
       if (updateState.kind === 'idle' && config.autoUpdate) void checkUpdate(true);
-      const g = gpuInfo();
+      const device = status.device?.();
+      const g = device ? { webgl2: true, name: device } : gpuInfo();
       gpuRow.set(g.webgl2 ? 'ok' : 'warn', g.webgl2 ? (g.name || '可用') : '不支持 WebGL 2，请更新显卡驱动');
       if (!status.cacheDir) { cache.set('off', '在网易云中查看'); return; }
       void status.cacheDir().then(dir => {
@@ -1968,11 +2120,12 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       const h = /(auto|scroll)/.test(cs.overflowY) && room > 0 ? Math.max(320, Math.floor(room)) + 'px' : '';
       if (view.style.height !== h) view.style.height = h;
     };
-    let tries = 0, seen = false;
+    let seen = false;
     const look = () => {
       if (view.isConnected) {
         // Each time BetterNCM shows the page again, 开始使用 looks again.
         if (!seen) checkStatus();
+        if (view.querySelector('.bmv-pg.is-current[data-page="perf"]')) refreshPerformance();
         seen = true;
         const theme = hostIsDark(view) ? 'dark' : 'light';
         if (view.dataset.theme !== theme) view.dataset.theme = theme;
@@ -1983,7 +2136,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       } else {
         seen = false;
         updateWindowOn('settings', null);
-        if (tries++ < 240) requestAnimationFrame(look); else { tries = 0; window.setTimeout(look, 1000); }
+        window.setTimeout(look, 350);
       }
     };
     requestAnimationFrame(look);
@@ -1996,7 +2149,11 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
     if (song || actions.reroll) {
       const now = group(section('当前歌曲'));
       if (actions.reroll) rerollRow(now);
-      if (song) lyricDelayRow(now, song, true);
+      if (song) {
+        songRow(now, song.id, 'style');
+        songRow(now, song.id, 'timing');
+        lyricDelayRow(now, song, true);
+      }
     }
     const common = group(section('常用'));
     styleRow(common, true);

@@ -6,12 +6,158 @@ import { analyze, localTempo } from '../src/analysis/index.ts';
 import { modelDrums, mergeSnares } from '../src/analysis/drums.ts';
 import { recoverBackbeat } from '../src/analysis/drums.ts';
 import { calibratedTempo } from '../src/analysis/octave.ts';
+import { rapidCuts, rapidShots } from '../src/director/rapid.ts';
+import { musicCues } from '../src/director/musicCues.ts';
 import { Music } from '../src/director/music.ts';
-import { cutTimes } from '../src/director/director.ts';
+import { spring, springTap } from '../src/director/spring.ts';
+import { crystalCues, crystalOpening } from '../src/director/crystal.ts';
+import { Flight } from '../src/scenes/fractal.ts';
+import { lyricRows } from '../src/scenes/lyricBlock.ts';
+import { anchorReliefLine, reliefCrossing, ReliefFraming } from '../src/scenes/relief.ts';
+import { Box3, Group, PerspectiveCamera, Vector3 } from 'three';
+import { sceneHints, placeMotifs } from '../src/director/direction.ts';
+import type { SceneId, Shot } from '../src/scenes/types.ts';
+import { cutTimes, planShots } from '../src/director/director.ts';
 import { PULSE } from '../src/style/style.ts';
 import type { Analysis } from '../src/types.ts';
 
 const near = (a: number, b: number, tol = 1e-6) => assert.ok(Math.abs(a - b) <= tol, `${a} != ${b}`);
+test('relief keeps a tilted bilingual line in view for a side shot, including the final accent zoom', () => {
+  const fit = new ReliefFraming();
+  const bounds = new Box3(new Vector3(-5.2, -2.3, 0), new Vector3(5.2, 1.2, 0));
+  for (const aspect of [1797/1175, 9/16, 21/9]) {
+    const camera = new PerspectiveCamera(46, aspect, .1, 400);
+    camera.position.set(-3, 5, 16);
+    camera.rotation.set(-.22, .35, -.12);
+    camera.updateMatrixWorld();
+    const before = camera.matrixWorld.clone();
+    const sign = new Group();
+    for (const d of [15, 7, 3, .3, -1]) {
+      sign.position.set(2, .6, -d).applyMatrix4(before);
+      sign.rotation.set(0, -.33, 0);
+      fit.fit(camera, sign, bounds);
+      assert.deepEqual(camera.matrixWorld, before);
+      camera.zoom = 1.15;
+      camera.updateProjectionMatrix();
+      sign.updateMatrixWorld();
+      for (const x of [bounds.min.x,bounds.max.x]) for (const y of [bounds.min.y,bounds.max.y]) {
+        const point = new Vector3(x,y,0).applyMatrix4(sign.matrixWorld).project(camera);
+        assert.ok(Math.abs(point.x)<.91 && Math.abs(point.y)<.73 && Math.abs(point.z)<1);
+      }
+      camera.zoom = 1;
+      camera.updateProjectionMatrix();
+    }
+  }
+});
+
+test('relief balances a short final word with its neighbours without changing word order', () => {
+  const words = ['A', 'B', 'C', 'D'].map((text, i) => ({text, start: i, end: i + 1}));
+  const line = {start: 0, end: 4, timedWords: true, text: 'A B C D', words};
+  assert.deepEqual(lyricRows([3,2,2,1], .2, 7.5, line), [[0,1],[2,3]]);
+  assert.deepEqual(lyricRows([3,2,2,1], .2, 10, line), [[0,1,2,3]]);
+});
+
+test('relief anchors the text in the valley and the camera crosses its plane', () => {
+  const read = { pos: new Vector3(1, 4.2, 5), fov: 55 }, crossing = new Vector3(0, 4.2, 0);
+  const bounds = new Box3(new Vector3(-5,-2,0), new Vector3(5,1,0));
+  for (const aspect of [1797/1175, 9/16, 21/9]) {
+    const camera = new PerspectiveCamera(read.fov, aspect);
+    const sign = new Group();
+    anchorReliefLine(sign, bounds, aspect, read, crossing, false);
+    assert.equal(sign.matrixAutoUpdate, false);
+    const fixed = sign.matrix.clone();
+    const normal = new Vector3(0,0,1).applyQuaternion(sign.quaternion);
+    const width = sign.scale.x * 10;
+    assert.ok(width > 0 && width <= 10);
+    let previous = Infinity;
+    for (let frame = -120; frame <= 10; frame++) {
+      camera.position.lerpVectors(crossing, read.pos, -frame/60);
+      camera.updateMatrixWorld();
+      sign.updateMatrixWorld();
+      assert.deepEqual(sign.matrixWorld, fixed);
+      const distance = camera.position.clone().sub(sign.position).dot(normal);
+      assert.ok(distance < previous);
+      if (frame === 0) near(distance, 0);
+      if (frame === -60 || frame === -5) {
+        const ratio = width / (2 * distance * aspect * Math.tan(read.fov * Math.PI / 360));
+        assert.ok(frame === -60 ? ratio < .8 : ratio > 1);
+      }
+      previous = distance;
+    }
+    assert.ok(previous < 0);
+    const seek = new Group();
+    anchorReliefLine(seek, bounds, aspect, read, crossing, false);
+    assert.deepEqual(seek.matrix, fixed);
+  }
+});
+
+test('relief chooses a fixed point after the line using the local beat and the gap', () => {
+  const pass = (gap: number, beat = 60/174) => reliefCrossing(3, 3 + gap, beat);
+  near(pass(.4), 3.46);
+  near(pass(0), 3.27);
+  near(pass(-.2), 3.27);
+  near(pass(Infinity), 3 + 1.5 * 60/174);
+  near(pass(Infinity, 1), 3.56);
+  assert.ok(pass(.1) < pass(.4) && pass(.4) < pass(1));
+});
+
+test('relief leaves distant lyrics anchored and ignores empty lines', () => {
+  const fit = new ReliefFraming(), camera = new PerspectiveCamera(55, 16/9), sign = new Group();
+  sign.position.set(1, .5, -18);
+  const start = sign.position.clone();
+  fit.fit(camera, sign, new Box3());
+  assert.deepEqual(sign.position, start);
+  fit.fit(camera, sign, new Box3(new Vector3(-3,-1,0),new Vector3(3,1,0)));
+  assert.deepEqual(sign.position, start);
+});
+
+test('spring goals can change during flight without a velocity discontinuity', () => {
+  const dt = .000001;
+  for (const bounce of [0, .25, .45]) {
+    const motion = (t: number) => springTap(t, 1, bounce);
+    const before = (motion(.23) - motion(.23-dt)) / dt;
+    const after = (motion(.23+dt) - motion(.23)) / dt;
+    near(before, after, .001);
+    assert.ok(before > 0);
+    assert.equal(motion(-.01), 0);
+    assert.equal(motion(2.24), 0);
+    assert.equal(spring(2, 1, bounce), 1);
+  }
+  assert.ok(spring(.6, 1, .4) > 1);
+  assert.ok(spring(.6, 1) < 1);
+});
+
+test('drum tails overlap, settle, and are identical after seeking', () => {
+  const a = fixture([0,.5,1,1.5,2]);
+  a.hits.kick = [[.4,.9],[.48,.7]];
+  const m = new Music(a), before = m.recoil('kick', .48);
+  assert.ok(before > .5 && before < 1);
+  assert.equal(m.recoil('kick', 2), 0);
+  assert.equal(m.recoil('kick', .48), before);
+  near(m.recoil('kick', .480001), before, .0001);
+  assert.equal(m.recoil('snare', .48), 0);
+});
+
+test('a drum roll cannot chatter the crystal open, a break opens it once and it seals', () => {
+  const a = fixture(Array.from({length:48},(_,i)=>i*.375));
+  a.hits.kick = Array.from({length:32},(_,i)=>[i*.1875,.78]);
+  assert.deepEqual([...crystalCues(new Music(a))], []);
+  a.hits.kick.push([8,.97],[8.2,1],[8.4,.9],[8.6,.89]);
+  const cues = crystalCues(new Music(a));
+  assert.deepEqual([...cues], [8]);
+  assert.equal(crystalOpening(cues, 8), 0);
+  assert.ok(crystalOpening(cues, 8.51) > .99);
+  assert.equal(crystalOpening(cues, 11), 0);
+  for (let i=0; i<300; i++) {
+    const value = crystalOpening(cues, 8+i/100);
+    assert.ok(value >= 0 && value < 1.02);
+  }
+  a.hits.kick = [[0,.7],[.375,.93],[3,.94]];
+  assert.deepEqual([...crystalCues(new Music(a))], [.375]);
+  a.hits.kick = [];
+  assert.equal(crystalOpening(crystalCues(new Music(a)), 2), 0);
+});
+
 function prediction(beats: number[]): BeatThisInput {
   return { beats, downbeats: [], fps: 50, beatProb: new Float32Array(0), downProb: new Float32Array(0) };
 }
@@ -132,12 +278,79 @@ test('old analyses and empty audio retain valid timing', () => {
   for (const hits of Object.values(silent.hits)) assert.equal(hits.length, 0);
 });
 
+test('flight and normal cuts count the named pulse once on a half-time grid', () => {
+  const track = (bpm: number) => {
+    const a = fixture(grid(100, 60 / bpm));
+    a.bpm = bpm;
+    a.namedBpm = 180;
+    return new Music(a);
+  };
+  const slow = track(90), fast = track(180);
+  const a = new Flight(slow, false), b = new Flight(fast, false);
+  for (const t of [0, .02, 3.5, 12, 1.1]) {
+    near(slow.visual.position(t), t * 3);
+    near(slow.visual.position(t), fast.visual.position(t));
+    near(slow.visual.beatDuration(t), 1 / 3);
+    near(a.at(t), b.at(t));
+  }
+  const s = { ...slow.a.sections[0], end: 16, label: 'chorus' as const };
+  assert.deepEqual(cutTimes(slow, PULSE, s, undefined), cutTimes(fast, PULSE, s, undefined));
+});
+
+test('camera crosses every anchor with continuous velocity and follows local tempo after a seek', () => {
+  const m = new Music(fixture([...grid(8, .5), ...grid(18, .25, 4)])), v = m.visual;
+  near(v.progress(4, 0, 6), .5);
+  const h = 1e-6;
+  m.beats.forEach((t, i) => {
+    near(v.position(t), i);
+    near((v.position(t + h) - v.position(t)) / h, (v.position(t) - v.position(t - h)) / h, .0001);
+  });
+  const flight = new Flight(m, false);
+  near(flight.speedAt(6) / flight.speedAt(1), 2);
+  near(v.position(2), 4);
+});
+
 test('model drums do not depend on the beat grid', () => {
   const drums = { kick: [[0.5, 0.9], [1, 0.8], [1.5, 0.9]], snare: [[0.75, 0.7]], hat: [] } as BeatThisInput['drums'];
   const slow = analyze(new Float32Array(22050 * 4), 22050, { beatThis: { ...prediction(grid(8, 0.5)), drums } });
   const fast = analyze(new Float32Array(22050 * 4), 22050, { beatThis: { ...prediction(grid(15, 0.25, 0.13)), drums } });
   assert.deepEqual(slow.hits.kick, fast.hits.kick);
   assert.deepEqual(slow.hits.kick, drums!.kick);
+});
+
+test('fast shots use the displayed tempo only on steady, drum-led peaks', () => {
+  const a = fixture(Array.from({ length: 16 }, (_, i) => i * 60 / 87));
+  a.bpm = 87; a.namedBpm = 174;
+  const s = a.sections[0];
+  assert.equal(rapidCuts(new Music(a), PULSE, s), null);
+  a.hits.kick = a.beats.map(t => [t, .9]);
+  const m = new Music(a), cuts = rapidCuts(m, PULSE, s)!;
+  assert.ok(cuts.length >= 16);
+  assert.ok(cuts.slice(1).every((t, i) => t - cuts[i] >= .235));
+  assert.ok(cuts.slice(1).some((t, i) => t - cuts[i] < .4));
+  assert.equal(rapidCuts(m, PULSE, { ...s, label: 'intro' }), null);
+  assert.equal(rapidCuts(m, PULSE, { ...s, energy: .3 }), null);
+  const shots = rapidShots(cuts, s, 0, 1, [], new Set(['core']));
+  assert.ok(shots.length && shots.every(x => x.scene === 'rail'));
+  assert.deepEqual(shots, rapidShots(cuts, s, 0, 1, [], new Set(['core'])));
+  a.namedBpm = 87;
+  assert.equal(rapidCuts(new Music(a), PULSE, s), null);
+});
+
+test('music foreground leaves rests clear and follows the instrument after a seek', () => {
+  const a = fixture(Array.from({ length: 16 }, (_, i) => i * .5));
+  a.env.low = a.env.rms = new Float32Array([.97]);
+  a.hits.kick = [[2, 1]];
+  a.hits.snare = [[3, 1]];
+  const m = new Music(a), s = a.sections[0];
+  const none = { beats: 0, spectrum: 0, wave: 0 };
+  assert.deepEqual(musicCues(m, s, 2.04), { ...none, beats: 1, spectrum: 1 });
+  assert.deepEqual(musicCues(m, s, 3.04), { ...none, beats: 1, wave: 1 });
+  assert.deepEqual(musicCues(m, s, 5), none);
+  assert.deepEqual(musicCues(m, s, .4), none);
+  assert.deepEqual(musicCues(m, { ...s, label: 'break' }, 2.04), none);
+  a.env.rms.fill(0);
+  assert.deepEqual(musicCues(m, s, 2.04), none);
 });
 
 test('backbeat rescue requires four real strong onsets, does not invent or double a snare', () => {
@@ -154,4 +367,101 @@ test('octave calibration leaves an unsupported estimate and an already fast grid
   assert.equal(calibratedTempo(a, prediction([])), 172);
   a.bpm = 170; a.namedBpm = 170;
   assert.equal(calibratedTempo(a, prediction(a.beats)), 170);
+});
+
+test('auto picks a compatible entrance without moving the original cuts or touching manual playback', () => {
+  const a = fixture(Array.from({ length: 96 }, (_, i) => i * 60 / 87));
+  a.bpm = 87; a.namedBpm = 174;
+  a.hits.kick = a.beats.map(t => [t, .9]);
+  const m = new Music(a), traits = { graphic: true, lyrics: false };
+  const off = new Set(['crystal', 'canvas', 'shatter', 'city']);
+  const manual = planShots(m, PULSE, 12, traits, off);
+  const auto = (genres: string[]) => planShots(m, PULSE, 12, traits, off, { genres, lines: [] });
+  const rock = auto(['摇滚']), mix = auto(['电子', '国风']);
+  assert.ok(['core', 'rail'].includes(manual[0].scene));
+  assert.equal(rock[0].scene, 'pillars');
+  assert.ok(['kaleido', 'orb', 'ripple'].includes(mix[0].scene));
+  assert.deepEqual(manual, planShots(m, PULSE, 12, traits, off));
+  assert.deepEqual(rock, auto(['摇滚']));
+  for (const shots of [rock, mix, auto([])]) {
+    assert.ok(shots.every(sh => !off.has(sh.scene)));
+    assert.deepEqual(shots.map(s => [s.start, s.end, s.seed]), manual.map(s => [s.start, s.end, s.seed]));
+    assert.ok(shots.slice(0, 4).every(s => s.scene === shots[0].scene && s.run?.end === shots[3].end));
+  }
+});
+
+test('motifs recur only within eligible sections, carrying their own camera and seed', () => {
+  const a = fixture(Array.from({ length: 72 }, (_, i) => i / 2));
+  const first = { ...a.sections[0], start: 4, end: 16 }, second = { ...first, start: 16, end: 28 };
+  const ids: SceneId[] = ['cards', 'rings', 'orb', 'canvas', 'ripple', 'orb', 'city', 'crystal'];
+  const shots = ids.map((scene, i): Shot => ({ scene, variant: 'camera' + i, seed: i, section: i < 4 ? first : second,
+    sectionIndex: i < 4 ? 0 : 1, start: 4 * i, end: 4 * i + 4 }));
+  const old = shots.slice();
+  placeMotifs(shots, new Map([[first, ['orb']], [second, ['city', 'orb']]]));
+  assert.deepEqual(shots.map(s => s.seed), [0, 2, 1, 3, 5, 4, 6, 7]);
+  assert.deepEqual(shots.map(s => s.variant), shots.map(s => 'camera' + s.seed));
+  assert.deepEqual(shots.map(s => s.start), old.map(s => s.start));
+  for (const i of [0, 3, 7]) assert.equal(shots[i], old[i]);
+  const run = { start: 4, end: 16 };
+  old[2] = { ...old[2], run };
+  placeMotifs(old, new Map([[first, ['orb']]]));
+  assert.equal(old[1].scene, 'rings');
+  assert.equal(old[2].run, run);
+});
+
+test('a genre alone does not force drum-led entrances during rests or the outro', () => {
+  const a = fixture(Array.from({ length: 64 }, (_, i) => i / 2));
+  const s = a.sections[0], input = { genres: ['Rock'], lines: [] };
+  assert.deepEqual(sceneHints(new Music(a), 'pulse', input).get(s), []);
+  a.hits.kick = a.beats.map(t => [t, .86]);
+  assert.equal(sceneHints(new Music(a), 'pulse', input).get(s)?.[0], 'pillars');
+  s.energy = .02;
+  assert.deepEqual(sceneHints(new Music(a), 'pulse', input).get(s), []);
+  s.energy = .9; s.label = 'outro';
+  assert.deepEqual(sceneHints(new Music(a), 'pulse', input).get(s), []);
+});
+
+test('auto stages a contrast once at a real bass return, with drum cuts and deliberate holds', () => {
+  const beat = 60/174;
+  const a = fixture(grid(80, beat));
+  a.bpm = a.namedBpm = 174;
+  const lift = beat*16;
+  const sec = a.sections[0];
+  a.sections = [
+    { ...sec, label: 'build', end: lift, energy: .48 },
+    { ...sec, start: lift, end: beat*48, energy: .95 },
+    { ...sec, label: 'verse', start: beat*48, energy: .52 },
+  ];
+  a.hits.kick = a.beats.map(t => [t,.88]);
+  a.hits.snare = [[lift,.79]];
+  a.env.low = new Float32Array(Math.ceil(a.duration*a.env.fps)).fill(.78);
+  const arrange = (off: string[] = [], genres = ['电子'], auto = true) =>
+    planShots(new Music(a), PULSE, 12, { graphic: false, lyrics: false }, new Set(['canvas', ...off]),
+      auto ? { genres, lines: [] } : undefined);
+  const has = (shots: ReturnType<typeof arrange>) => shots.some(s => s.variant === 'release');
+  const flat = arrange();
+  assert.ok(!has(flat));
+  a.env.low.fill(.03,Math.floor((lift-.45)*100),Math.floor(lift*100));
+  const shots = arrange();
+  assert.deepEqual(shots, arrange());
+  const index = shots.findIndex(s => s.variant === 'release');
+  assert.ok(index >= 2);
+  assert.equal(shots[index-1].variant,'fold');
+  near(shots[index].start, lift, .001);
+  assert.ok(shots[index].end-lift >= 7*beat);
+  const out = shots.findIndex(s => s.variant === 'depart');
+  assert.ok(out > index + 3);
+  for (const s of shots.slice(index,out+1)) {
+    assert.ok(a.hits.kick.some(([at]) => Math.abs(at-s.start) < .001));
+    assert.ok(s.end-s.start >= .235);
+  }
+  assert.ok(shots[out].end-shots[out].start >= 7*beat);
+  shots.slice(1).forEach((s,i) => near(shots[i].end,s.start,.001));
+  assert.deepEqual(shots.filter(s => s.sectionIndex === 2), flat.filter(s => s.sectionIndex === 2));
+  assert.ok(!has(arrange(['core'])));
+  assert.ok(!has(arrange(['rail'])));
+  assert.ok(!has(arrange([],['国风'])));
+  assert.ok(!has(arrange([],[],false)));
+  a.hits.snare = [];
+  assert.ok(!has(arrange()));
 });

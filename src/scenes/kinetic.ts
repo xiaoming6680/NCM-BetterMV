@@ -16,9 +16,14 @@
 import * as THREE from 'three';
 import type { FrameCtx, MvScene, SceneInit } from './types.ts';
 import { punch, rng, snap } from './types.ts';
-import { textTexture, hasCjk, type TextTexture } from '../render/text.ts';
+import { lyricTexture as textTexture, hasCjk, type TextTexture } from '../render/text.ts';
+import { chunksOf, type Chunk } from './lyricSpace.ts';
+import { motionAt, wordShader } from './wordShader.ts';
+import { effectsOn } from '../lyrics/effects.ts';
 import { Accents } from './hits.ts';
 import { lastIndex } from '../director/music.ts';
+import { wordFlight } from '../director/lyricMotion.ts';
+import { spring } from '../director/spring.ts';
 import type { LyricLine } from '../types.ts';
 
 const H = 9; // page height in world units
@@ -52,7 +57,7 @@ export interface Unit { parts: Part[]; start: number; cjk: boolean; line: number
 interface Block { kind: Kind; start: number; end: number; units: Unit[]; line: number; dir: 1 | -1; seed: number; hue: number; side: 1 | -1 }
 
 /** What one frame draws, in page units (y up, the frame's centre at 0). */
-interface WordCmd { kind: 'word'; text: string; px: number; em: number; cx: number; cy: number; color: THREE.Color; opacity: number; rot: number; mirror: boolean; vertical: boolean; vx: number; reveal: number; order: number }
+interface WordCmd { kind: 'word'; motion?: number; text: string; px: number; em: number; cx: number; cy: number; color: THREE.Color; opacity: number; rot: number; mirror: boolean; vertical: boolean; vx: number; reveal: number; order: number }
 interface BarCmd { kind: 'bar'; cx: number; cy: number; w: number; h: number; color: THREE.Color; opacity: number; rot: number; phase: number; period: number; duty: number; vx: number; order: number }
 type Cmd = WordCmd | BarCmd;
 
@@ -62,12 +67,19 @@ const WORD_VERT = /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Posit
  * `uBlur` is the smear in texture widths (nine taps along x), `uReveal` cuts it off past that share of its width.
  */
 const WORD_FRAG = /* glsl */ `
+${wordShader}
 uniform sampler2D map;
 uniform vec3 uColor;
 uniform float uOpacity, uStretch, uBlur, uReveal, uRevealEdge;
 varying vec2 vUv;
 void main() {
   float u0 = 0.5 + (vUv.x - 0.5) * uStretch;
+  if (uMotion > 0.) {
+    vec4 ink = wordInk(map, vec2(u0, vUv.y), 0., uColor);
+    if (ink.a < .003) discard;
+    gl_FragColor = vec4(ink.rgb, ink.a * uOpacity);
+    return;
+  }
   float a = 0.0;
   for (int i = 0; i < 9; i++) {
     float u = u0 + (float(i) / 8.0 - 0.5) * uBlur;
@@ -174,7 +186,9 @@ export class KineticType implements MvScene {
   private ink: THREE.Color;
   private title: string;
 
-  constructor(private init: SceneInit) {
+  private phrases = new Map<number, Chunk[]>();
+
+  constructor(private init: SceneInit, private scatter = false) {
     const { palette, music, lyrics } = init;
     this.ink = palette.ink.clone().multiplyScalar(0.55);
     this.scene.background = this.ink.clone();
@@ -186,7 +200,12 @@ export class KineticType implements MvScene {
     // The song's name without what is in brackets (a translation, a feat.), for the stretches between lines.
     this.title = (init.title ?? '').replace(/\s*[(（\[【][^)）\]】]*[)）\]】]\s*/g, ' ').trim();
     this.scene.add(this.page);
-    this.plan(lyrics.lines, init.seed ?? 1);
+    if (scatter) {
+      for (const c of chunksOf(lyrics)) {
+        if (!this.phrases.has(c.line)) this.phrases.set(c.line, []);
+        this.phrases.get(c.line)!.push(c);
+      }
+    } else this.plan(lyrics.lines, init.seed ?? 1);
     this.starts = Float64Array.from(this.blocks, b => b.start);
     this.resize(init.aspect);
   }
@@ -297,7 +316,7 @@ export class KineticType implements MvScene {
   private wordQuad(): Quad {
     const q = this.quad(WORD_FRAG, {
       map: { value: null }, uColor: { value: new THREE.Color() }, uOpacity: { value: 1 }, uStretch: { value: 1 }, uBlur: { value: 0 },
-      uReveal: { value: 2 }, uRevealEdge: { value: 0.02 },
+      uMotion: { value: 0 }, uReveal: { value: 2 }, uRevealEdge: { value: 0.02 },
     });
     // (The words are the lyrics: hidden in an outgoing shot, kept out of the trails.)
     q.userData.lyrics = true;
@@ -636,13 +655,15 @@ export class KineticType implements MvScene {
   private ticker(t: number, avoid: number): void {
     const W = this.W;
     const states = this.init.lyrics.visible(t);
-    const st = states[states.length - 1];
+    const st = states.slice().reverse().find(s => s.age >= 0);
     if (!st || st.line.backing) return;
     const fade = 1 - st.exit;
     if (fade <= 0) return;
     // (Upright: the whole width, lower, a little smaller; a long translation in two rows.)
     const up = this.upright;
-    const em = up ? H * 0.03 : H * 0.034, y = -H / 2 + (up ? H * 0.1 : H * 0.09), margin = W * (up ? 0.07 : 0.06);
+    const drift = this.init.lyrics.motion(st);
+    const em = up ? H * .03 : H * .034, y = -H/2 + H*((up ? .1 : .09) + .32*drift.y + .03*drift.lift);
+    const margin = W*((up ? .07 : .06) + .35*drift.x);
     const room = W * (up ? 0.86 : 0.5);
     const cjk = hasCjk(st.line.text);
     const done = st.words.filter(w => w.age >= 0).map(w => (cjk ? w.word.text : w.word.text.toUpperCase()).trim()).filter(Boolean);
@@ -676,6 +697,70 @@ export class KineticType implements MvScene {
     });
   }
 
+  /** Groups land in reading order. Measure whole groups, never moving an earlier word as the rest comes in.
+   * The last line moves into a shallow strip of its own above the new one. */
+  private scatterWords(t: number): void {
+    const W = this.W, px = PX.mid;
+    const states = this.init.lyrics.visible(t);
+    for (const st of states) {
+      const groups = this.phrases.get(st.index);
+      if (!groups?.length || st.age < 0) continue;
+      const n = groups.length, random = rng((this.init.seed ?? 1) ^ (st.index * 7919));
+      const cols = Math.min(n, this.upright ? (n > 6 ? 2 : 1) : n < 3 ? 1 : n < 7 ? 2 : 3);
+      const rows = Math.ceil(n / cols);
+      const drift = this.init.lyrics.motion(st);
+      const lift = st.lift > st.exit ? drift.lift : 0, fade = 1 - st.exit;
+      const width = W * 0.85 / cols, height = H * 0.56 / rows;
+      // Reflow into one line inside the letterbox, including space for the last unsung syllable.
+      const parts = groups.map(c => {
+        const words = c.words.map(i => st.line.words[i]), sep = hasCjk(words[0].text) ? '' : ' ';
+        const full = words.map(w => w.text).join(sep);
+        return { words, sep, advance: this.adv(full, px) };
+      });
+      const gap = 0.28, total = parts.reduce((sum, p) => sum + p.advance, (n - 1) * gap);
+      const small = Math.min(H * 0.076, W * 0.72 / Math.max(total, 0.3));
+      let left = -total * small / 2;
+      for (let j = 0; j < n; j++) {
+        const c = groups[j], age = t - c.start;
+        if (age < 0) break;
+        const row = Math.floor(j / cols), count = Math.min(cols, n - row * cols);
+        const { words, sep, advance } = parts[j];
+        const sung = words.filter(w => w.start <= t);
+        const text = sung.map(w => w.text).join(sep);
+        const large = Math.min(width * 0.87 / Math.max(advance, 0.3), height * (0.55 + random() * 0.17));
+        const em = large * (1 - lift) + small * lift;
+        const center = (j % cols - (count - 1) / 2) * width;
+        const x = center + (random() - 0.5) * width * (cols === 1 ? 0.12 : 0.1);
+        const y = -H * 0.015 + ((rows - 1) / 2 - row + (random() - 0.5) * 0.16) * height;
+        const path = wordFlight(drift.cue, j, age - .055, st.exit);
+        const cy = (y + .52 * H * drift.y + height*path.y) * (1 - lift) + H * 0.315 * lift;
+        const enter = spring(age, .22, .24), current = sung[sung.length - 1];
+        const own = sung.find(w => w.color)?.color;
+        const effect = effectsOn() ? current.effect : undefined;
+        const color = own ? new THREE.Color(own) : effect === 'heat' ? new THREE.Color('#ff9944') : this.colors[(st.index + j) % 3];
+        const w = this.adv(text, px) * em;
+        const cx = (x + width * (drift.x + path.x) - advance * large / 2) * (1 - lift) + left * lift + w / 2;
+        left += (advance + gap) * small;
+        const dt = t - current.start;
+        this.word(text, px, em * (0.78 + 0.22 * enter), cx, cy - em * 0.3 * (1 - enter), color, fade,
+          { motion: motionAt(effect, dt), vx: effect === 'blur' ? em * 4 * Math.sin(Math.PI * Math.min(1, dt / 0.6)) : 0 });
+        if (effect === 'burst' && dt < 0.45) for (let k = 0; k < 10; k++) {
+          const a = k * Math.PI / 5, r = em * (0.42 + 0.5 * snap(dt / 0.45));
+          this.bar(cx + Math.cos(a) * r, cy + Math.sin(a) * r, em * 0.09, em * 0.06, color, { opacity: fade * (1 - dt / 0.45) });
+        }
+        if (j + 1 === n || groups[j + 1].start > t) {
+          // Underline the sung span. A solid playhead catches each syllable and settles.
+          const span = Math.max(.06, current.end - current.start);
+          const fill = snap(Math.min(1, dt / span));
+          const y0 = cy - em * .59;
+          this.bar(cx, y0, w * enter, em * .036, color, { opacity: .58 * fade, phase: -dt * 2 });
+          const pin = Math.min(w * .28, em * .42) * enter;
+          this.bar(cx + (w * enter - pin) * (fill - .5), y0, pin, em * .074, color, { duty: 1, opacity: fade });
+        }
+      }
+    }
+  }
+
   private compose(b: Block, t: number): void {
     if (b.kind === 'idle') {
       const name = this.title ? (hasCjk(this.title) ? Array.from(this.title.replace(CJK_MARKS, '')).slice(0, 6).join('') : this.title.toUpperCase().split(/\s+/).slice(0, 3).join(' ')) : '';
@@ -692,20 +777,34 @@ export class KineticType implements MvScene {
 
   update(ctx: FrameCtx): void {
     const { t, shot } = ctx;
-    const W = this.W;
     this.cmds.length = 0;
-    const i = Math.max(0, lastIndex(this.starts, t));
-    const b = this.blocks[i], prev = this.blocks[i - 1];
-    // The outgoing layout slides off the way the new one comes in.
-    if (prev && t - b.start < EXIT) {
-      const from = this.cmds.length;
-      this.compose(prev, Math.min(t, prev.end));
-      const out = t - b.start, d = b.dir * W * 1.2;
-      const off = snap(out / EXIT) * d, v = (d * snapRate(out / EXIT)) / EXIT;
-      for (let k = from; k < this.cmds.length; k++) { const c = this.cmds[k]; c.cx += off; c.vx += v; c.order -= 40; }
+    if (this.scatter) {
+      this.scatterWords(t);
+      // During an instrumental the word positions become meters driven by the beat.
+      if (!this.cmds.length) {
+        const pulse = this.init.music.pulse('kick', t, 0.24);
+        const beat = this.init.music.visual.position(t);
+        const dx = this.W / 31;
+        for (let j = -12; j <= 12; j++) {
+          const weight = (1 - Math.abs(j) / 15) * (0.6 + 0.4 * Math.cos(beat * Math.PI - Math.abs(j) * 0.7));
+          this.bar(j * dx, 0, dx * 0.58, H * (0.035 + (0.24 + pulse * 0.32) * weight), this.colors[Math.abs(j) % 3]);
+        }
+      }
+      this.ticker(t, 1);
+    } else {
+      this.layouts(t);
+      // Short edge punches, outside the type column. They disappear between actual hits.
+      const m = this.init.music, kick = m.pulse('kick', t, .16), back = m.pulse('snare', t, .18);
+      const hit = Math.max(kick, back);
+      if (hit > .08 && !this.upright) {
+        const dir = kick > back ? -1 : 1;
+        for (let i = 0; i < 4; i++) {
+          const h = H * (.024 + .024 * i);
+          this.bar(dir * this.W * .484, (i - 1.5) * H * .13, this.W * .009, h * hit,
+            this.colors[i % 3], { opacity: .78 * hit, duty: 1, order: 1 });
+        }
+      }
     }
-    this.compose(b, t);
-    this.ticker(t, b.kind === 'panel' ? b.side : 1);
     this.commit();
 
     // A still camera, the page square to it; a tilted shot leans it a few degrees, turning slowly.
@@ -714,13 +813,28 @@ export class KineticType implements MvScene {
     cam.position.set(0, 0, DIST);
     cam.lookAt(0, 0, 0);
     if (shot.variant === 'tilt') cam.rotateZ((random() < 0.5 ? -1 : 1) * (0.05 + 0.03 * Math.sin(t * 0.4)));
-    // Each kick knocks the page a little towards the lens.
     const kick = this.init.music.pulse('kick', t, 0.12);
     this.page.position.z = kick * H * 0.012;
     cam.updateMatrixWorld();
     ctx.fx.bloom = 0.12;
     ctx.fx.vignette = 0.32;
     ctx.fx.grain = 0.035;
+  }
+
+  private layouts(t: number): void {
+    const W = this.W;
+    const i = Math.max(0, lastIndex(this.starts, t));
+    const b = this.blocks[i], prev = this.blocks[i - 1];
+    // The outgoing layout slides off the way the new one comes in.
+    if (prev && prev.end > this.init.lyrics.sceneStart && t - b.start < EXIT) {
+      const from = this.cmds.length;
+      this.compose(prev, Math.min(t, prev.end));
+      const out = t - b.start, d = b.dir * W * 1.2;
+      const off = snap(out / EXIT) * d, v = (d * snapRate(out / EXIT)) / EXIT;
+      for (let k = from; k < this.cmds.length; k++) { const c = this.cmds[k]; c.cx += off; c.vx += v; c.order -= 40; }
+    }
+    this.compose(b, t);
+    this.ticker(t, b.kind === 'panel' ? b.side : 1);
   }
 
   /** The frame's commands onto the pooled quads. */
@@ -739,6 +853,7 @@ export class KineticType implements MvScene {
         u.map.value = tex.texture;
         (u.uColor.value as THREE.Color).copy(c.color);
         u.uOpacity.value = c.opacity;
+        u.uMotion.value = c.motion ?? 0;
         u.uStretch.value = stretch;
         u.uBlur.value = blur / bw;
         u.uReveal.value = c.reveal >= 1.5 ? 2 : (tex.pad + c.reveal * tex.advance) / tex.boxW;

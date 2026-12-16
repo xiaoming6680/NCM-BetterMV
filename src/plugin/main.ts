@@ -1,6 +1,9 @@
 // BetterMV plugin entry. Opens a full-window MV for the song NetEase is playing: gathers the song (cached audio,
 // lyrics, wiki, cover), analyses it in slices between frames, then renders at the time NetEase reports.
-import { loadFonts } from '../render/text.ts';
+import { audioLines, resolvedLines } from '../lyrics/source.ts';
+import { songMenu, styleOf, timingOf, type Timing } from './songOptions.ts';
+import { setWordEffects } from '../lyrics/effects.ts';
+import { loadFonts, setLyricFont } from '../render/text.ts';
 import { prepareSong, styleFor, Cancelled, whenIdle, yieldToPage, type PreparedSong, type Stage } from '../app/prepare.ts';
 import { MvPlayer } from '../app/player.ts';
 import { Governor, ladder } from '../app/governor.ts';
@@ -9,8 +12,9 @@ import {
   setVolume, skip, toggleLike, toggleMaximize, togglePlay, volume, type Client, type PlayingSong,
 } from './client.ts';
 import { ProgressClock } from './clock.ts';
+import { PlaybackMeter, rendererName } from './performance.ts';
 import { fetchChorus, fetchLyric, fetchWiki, getAudio, loadCover, songCacheDir, SourceError } from './source.ts';
-import { alignSong, applyAlignment, cachedAlignment, checkPack, needsAlignment, trackSongBeats } from './aligner.ts';
+import { alignSong, cachedAlignment, checkPack, needsAlignment, trackSongBeats, watchPack } from './aligner.ts';
 import { startUpdates } from './update.ts';
 import { isRecordingKeys, keyCombo, keyLabel, loadConfig, mvButton, Overlay, pixelRatio, settingsView, type BarSection, type Config, type QueueTrack } from './ui.ts';
 import type { MenuEntry } from './menu.ts';
@@ -20,11 +24,10 @@ import { EncoderUnavailable } from './encoder.ts';
 import { bitrateFor, loadOptions, partOf, saveOptions, saveSpeed, videoSize, wantsHardware, type ExportOptions } from './exportOptions.ts';
 import { exportSheet } from './exportSheet.ts';
 import { Pill } from './pill.ts';
-import { STYLES } from '../style/style.ts';
 import { execArg } from './exec.ts';
 import { obs, obsKey } from './obs.ts';
 import { OBS_VERSION, type ObsPlan, type ObsState } from '../obs/snapshot.ts';
-import type { SectionLabel } from '../types.ts';
+import type { SectionLabel, LyricLine } from '../types.ts';
 import type { SceneId, Shot } from '../scenes/types.ts';
 import type { LookId } from '../director/director.ts';
 
@@ -56,7 +59,13 @@ const sketch = (id: string) => {
 const changed = (c: Config) => listeners.forEach(fn => fn(c));
 /** NetEase's internals, once found (the settings page shows where its song cache is). */
 let found: Client | null = null;
-plugin.onConfig(() => settingsView(config, changed, sketch, false, undefined, {}, {
+const fontSource = (file: string) => readPluginFile('fonts/' + file);
+const allFonts = () => loadFonts(fontSource);
+const meter = new PlaybackMeter();
+let device = '';
+const performanceStatus = { meter, device: () => device };
+plugin.onConfig(() => settingsView(config, changed, sketch, false, undefined, { fonts: allFonts }, {
+  ...performanceStatus,
   cacheDir: () => (found ? songCacheDir(found) : Promise.resolve(undefined)),
 }));
 void checkPack();
@@ -77,11 +86,17 @@ function start(client: Client): void {
   found = client;
   // (The OBS page's clock follows NetEase's: a stamp a second while playing, at once on a seek. Driven by NetEase's
   // events, not a timer, which a minimised window would slow to one a minute.)
-  client.bridge.appendRegisterCall('PlayProgress', 'audioplayer', () => pushState());
+  client.bridge.appendRegisterCall('PlayProgress', 'audioplayer', () => {
+    meter.progress(performance.now());
+    pushState();
+  });
   void songCacheDir(client); // records the client's cache folder for the dev tools
 
   let player: MvPlayer | null = null;
-  window.addEventListener('resize', () => player?.resize());
+  let lastPicture = NaN;
+  let lastHud = false;
+  window.addEventListener('resize', () => { lastPicture = NaN; player?.resize(); });
+  document.addEventListener('visibilitychange', () => { lastPicture = NaN; meter.reset(); });
   /** The fonts being loaded, or loaded. Null after a failure: the next opening reads what is missing. */
   let fonts: Promise<void> | null = null;
   /** The fonts outlasted a wait once: opening doesn't wait for them again. */
@@ -93,7 +108,11 @@ function start(client: Client): void {
   let ahead: Ahead | null = null;
   const ready = new Map<number, PreparedSong>();
   /** Songs whose word times are being found by the aligner pack, or were. */
-  const aligned = new WeakMap<PreparedSong, 'aligning' | 'aligned'>();
+  const aligned = new WeakMap<PreparedSong, 'aligning' | 'aligned' | 'fallback'>();
+  const sources = new WeakMap<PreparedSong, Timing>();
+  const jobs = new WeakMap<PreparedSong, LyricLine[]>();
+  const revisions = new WeakMap<PreparedSong, number>();
+  const look = (c: Config) => { setLyricFont(c.lyricFont); setWordEffects(c.wordEffects); if (player) player.musicLayer = c.musicLayer; };
   let raf = 0;
   let last = 0;
   /** With a frame cap: when the next picture is due (the schedule the cap keeps). */
@@ -154,7 +173,10 @@ function start(client: Client): void {
     onToggleMaximize: () => toggleMaximize(client.store),
     onRetry: () => void open(),
     // The same settings, in a panel on the MV page (tried out while watching).
-    settings: () => settingsView(config, changed, sketch, true, player?.song ? { id: player.song.id, name: player.song.name ?? '' } : undefined, { reroll }),
+    settings: () => {
+      const song = playingSong(client.store);
+      return settingsView(config, changed, sketch, true, song ?? undefined, { reroll, fonts: allFonts }, performanceStatus);
+    },
     menu: () => menu(),
   });
   overlay.showControls = config.controls;
@@ -163,7 +185,10 @@ function start(client: Client): void {
   // What the loaded MV was planned with: a settings change replans it only when the style, the scenes or looks, the
   // arrangement mode or this song's lyric delay changed.
   let plannedWith = '';
-  const planKey = (c: Config, id = player?.song?.id) => `${c.style}|${c.off.join(',')}|${c.offLooks.join(',')}|${id ? c.lyricDelays[id] ?? 0 : 0}|${c.arrange}`;
+  const planKey = (c: Config, song: PreparedSong) => [
+    styleOf(c, song.id), c.lyricFont, c.wordEffects, c.musicLayer, revisions.get(song) ?? 0,
+    c.off.join(','), c.offLooks.join(','), c.lyricDelays[song.id] ?? 0, c.arrange,
+  ].join('|');
   /**
    * This play's seed: drawn anew when a song starts playing (a song plays differently each time), kept while it plays,
    * so the MV page and the OBS page draw the same MV. A fixed one per song when its arrangement is kept.
@@ -176,17 +201,21 @@ function start(client: Client): void {
   };
   /** How the MV is arranged: the style, the plates and looks left out, this song's lyric delay, the seed. */
   const planFor = (song: PreparedSong, c: Config, fresh = false): ObsPlan => ({
-    style: c.style, off: [...c.off, ...c.offLooks], lyricDelay: (c.lyricDelays[song.id] ?? 0) / 1000, seed: seedOf(song, c, fresh),
+    style: styleOf(c, song.id), lyricFont: c.lyricFont, wordEffects: c.wordEffects, musicLayer: c.musicLayer, off: [...c.off, ...c.offLooks], lyricDelay: (c.lyricDelays[song.id] ?? 0) / 1000, seed: seedOf(song, c, fresh),
   });
   const plan = (song: PreparedSong, c: Config, fresh = false) => {
-    plannedWith = planKey(c, song.id);
+    look(c);
+    lastPicture = NaN;
+    plannedWith = planKey(c, song);
     const p = planFor(song, c, fresh);
     player!.load(song, styleFor(song, p.style), new Set(p.off as Array<SceneId | LookId>), undefined, undefined, p.lyricDelay, p.seed);
     pushState();
   };
   /** plan() for the song the waiting view is readying: built a plate between pauses. False when the job was dropped. */
   const planInSlices = async (song: PreparedSong, c: Config, job: Job): Promise<boolean> => {
-    plannedWith = planKey(c, song.id);
+    look(c);
+    lastPicture = NaN;
+    plannedWith = planKey(c, song);
     const p = planFor(song, c);
     if (!await player!.loadInSlices(yieldToPage, () => job.cancelled, song, styleFor(song, p.style), new Set(p.off as Array<SceneId | LookId>), p.lyricDelay, p.seed)) return false;
     pushState();
@@ -194,7 +223,7 @@ function start(client: Client): void {
   };
   /** The MV's style beside the volume (and why, when chosen automatically), and how the lyrics' word times stand. */
   const describe = (song: PreparedSong) => overlay.mvInfo({
-    style: player!.style!.name, why: config.style === 'auto' ? song.choice.reason : null, bpm: song.analysis.namedBpm ?? song.analysis.bpm, lyrics: aligned.get(song) ?? null,
+    style: player!.style!.name, why: styleOf(config, song.id) === 'auto' ? song.choice.reason : null, bpm: song.analysis.namedBpm ?? song.analysis.bpm, lyrics: aligned.get(song) ?? null,
   });
   /** Hands NetEase's play list to the list panel, read again only when it (or the playing track) changed. */
   const syncQueue = (): boolean => {
@@ -214,22 +243,20 @@ function start(client: Client): void {
     const s = player?.song;
     return s && preparing?.id !== s.id && playingSong(client.store)?.id === s.id ? s : null;
   };
-  const setConfig = <K extends 'style' | 'controls'>(key: K, value: Config[K]) => { config[key] = value; plugin.setConfig(key, value); changed(config); };
   function menu(): MenuEntry[] {
     const song = shownSong(), now = playingSong(client.store), like = now ? liked(client.store) : null;
-    const styles: Array<[Config['style'], string]> = [['auto', '自动'], ...Object.values(STYLES).map((s): [Config['style'], string] => [s.id, s.name])];
     return [
       { label: isPlaying() ? '暂停' : '播放', hint: keyLabel(config.keys.playPause), disabled: !now, run: playPause },
       like === null ? null : { label: like ? '取消喜欢' : '喜欢', run: () => toggleLike(client.store) },
       '-',
       // (Not while the MV is being made into a video: the player is drawing that.)
       { label: '换一种编排', disabled: !song || !!download, run: reroll },
-      { label: '风格', disabled: !!download, items: styles.map(([id, name]) => ({ label: name, checked: config.style === id, run: () => setConfig('style', id) })) },
+      ...songMenu(config, song?.id, !!download, () => changed(config)),
       '-',
       { label: '保存当前画面', disabled: !song || !!download, run: () => { snapshot = true; } },
       download ? { label: '取消下载', run: stopDownload } : { label: '下载 MV…', disabled: !song, run: openExport },
       '-',
-      { label: '显示控制栏', checked: config.controls, run: () => setConfig('controls', !config.controls) },
+      { label: '显示控制栏', checked: config.controls, run: () => { config.controls = !config.controls; plugin.setConfig('controls', config.controls); changed(config); } },
       { label: '设置…', run: () => overlay.openPanel('settings') },
       { label: '退出 MV', hint: keyLabel(config.keys.exit), run: leave },
     ];
@@ -291,6 +318,7 @@ function start(client: Client): void {
   /** The picture drawn at a video's size (pixel ratio 1); null: the window's again. */
   function frame(size: { width: number; height: number } | null): void {
     if (!player) return;
+    lastPicture = NaN;
     player.engine.fixedSize = size ? { width: size.width, height: size.height } : null;
     player.engine.setPixelRatio(size ? 1 : config.quality === 'auto' && governor ? governor.pixelRatio : pixelRatio(config.quality));
     player.resize();
@@ -320,6 +348,7 @@ function start(client: Client): void {
   async function startDownload(o: ExportOptions): Promise<void> {
     const song = shownSong(), p = player;
     if (!song || !p || download) return;
+    if (planKey(config, song) !== plannedWith) plan(song, config);
     const size = videoSize(o.aspect, o.size);
     const [from, to] = partOf(o, song.duration, song.analysis.sections);
     const spec: VideoSpec = { ...size, fps: o.fps, bitrate: bitrateFor(size.width, size.height, o.fps, o.quality), from, to };
@@ -374,7 +403,7 @@ function start(client: Client): void {
       tell(off ? '已取消下载' : '下载失败：' + errText(e), off ? 3000 : 8000);
     } finally {
       if (framed) frame(null);
-      if (download === job) download = null;
+      if (download === job) { download = null; refreshPlan(); }
       // The MV again: of this song, or of the one NetEase went on to meanwhile.
       if (overlay.visible) {
         const now = playingSong(client.store);
@@ -395,7 +424,7 @@ function start(client: Client): void {
   // playing follows it; the OBS page draws the same MV from them.
   /** The song the OBS page is given, and its file name on the server (another once the aligner pack timed its words). */
   let obsSong: { song: PreparedSong; file: string } | null = null;
-  const obsFile = (song: PreparedSong) => `${song.id}-${aligned.get(song) === 'aligned' ? 'w' : 'e'}`;
+  const obsFile = (song: PreparedSong) => `${song.id}-${sources.get(song) ?? 'auto'}-${aligned.get(song) === 'aligned' ? 'w' : 'e'}`;
   async function obsPublish(song: PreparedSong): Promise<void> {
     if (!obs.on) return;
     const file = obsFile(song);
@@ -446,6 +475,29 @@ function start(client: Client): void {
   function loop(now: number): void {
     raf = 0;
     if (!overlay.visible || !player) return;
+    try {
+      updateFrame(now, player);
+      meter.frameReady();
+    } catch (error) {
+      const t = lastPicture;
+      const scene = player.shots.find(s => s.start <= t && t < s.end)?.scene;
+      const retry = meter.retryFrame(error, t, scene);
+      if (meter.fault?.count === 1) console.error('[BetterMV] 画面绘制失败', scene, t, error);
+      // Force a redraw even if playback is paused or the cap would skip the next callback.
+      lastPicture = NaN;
+      last = due = 0;
+      snapshot = false;
+      if (!retry) {
+        rendererError = new SourceError('画面连续绘制失败', '音乐仍可正常播放。请点重试重新生成画面，详情见设置中的性能页。');
+        if (!preparing && !download) player.unload();
+        failed(rendererError);
+        return;
+      }
+    }
+    if (overlay.visible && !raf) raf = requestAnimationFrame(loop);
+  }
+
+  function updateFrame(now: number, player: MvPlayer): void {
     // With a frame cap the picture is drawn only once its time has come (a millisecond early is fine: the screen's
     // own beat decides when it shows); the controls follow every frame. The next one is due a period after this one
     // was due, not after now, so the cap holds on average whatever the screen's rate: at 120 on a 144 Hz screen five
@@ -457,31 +509,47 @@ function start(client: Client): void {
       resting = rest;
       overlay.status(rest ? '画面正在 OBS 中显示' : null, rest ? { note: true, hint: '需要两边同时显示时，在设置中打开“MV 页同时显示”。' } : {});
     }
+    const frameStart = performance.now();
+    let drawMs: number | null = null;
     const cap = config.fpsCap, period = cap ? 1000 / cap : 0;
     if (!resting && !download && (!cap || !last || now >= due - 1)) {
-      if (cap) due = (now - due > period ? now : due) + period;
-      // (After a gap — the window hidden, the page held up — the frames before it say nothing about the next ones.)
-      if (last && now - last > 250) governor?.reset();
-      const dt = last ? Math.min(0.1, (now - last) / 1000) : 1 / 60;
-      last = now;
       // Only draw the song the MV was made for; while NetEase switches songs the last frame stays. Not while it is
       // still being readied behind the waiting view either: a frame then waited for its plate's shaders, 0.2–1 s.
       if (player.song && preparing?.id !== player.song.id && (clock.songId === player.song.id || !clock.playId)) {
-        const gov = config.quality === 'auto' && governed ? governor : null;
-        // A saved frame has the HUD (and the badge that goes with it), whatever the controls do.
-        if (snapshot) player.hud.visible = true;
-        gov?.begin();
-        const shot = player.frame(clock.now(), dt);
-        if (snapshot) { snapshot = false; saveFrame(player); }
-        if (gov) govern(gov, player, shot, now);
-        onScreen = shot;
+        const t = clock.now();
+        // A stopped clock used to submit the same picture at the full refresh rate, even at 300 Hz.
+        // Still refresh on a seek, HUD change, resize, replan or snapshot, and occasionally for late assets.
+        if (t !== lastPicture || snapshot || player.hud.visible !== lastHud || now - last >= 500) {
+          const gov = config.quality === 'auto' && governed && t !== lastPicture ? governor : null;
+          if (last && now - last > 250) governor?.reset();
+          const dt = last ? Math.min(0.1, (now - last) / 1000) : 1 / 60;
+          // Loading and held frames consume no slots, even while last is still zero.
+          if (cap) due = (now - due > period ? now : due) + period;
+          last = now;
+          if (snapshot) player.hud.visible = true;
+          lastHud = player.hud.visible;
+          lastPicture = t;
+          gov?.begin();
+          let shot: Shot | null = null;
+          try {
+            shot = player.frame(t, dt);
+          } finally {
+            gov?.end(now, !!shot && !player.transitioning);
+          }
+          drawMs = performance.now() - frameStart;
+          if (snapshot) { snapshot = false; saveFrame(player); }
+          if (gov) govern(gov, player, shot, now);
+          onScreen = shot;
+        }
       }
     }
-    overlay.progress(clock.time(), duration(), isPlaying());
+    const playing = isPlaying();
+    if (resting || download || document.hidden) meter.reset();
+    else meter.tick(frameStart, drawMs, cap, device, !!ahead, preparing || !player.song ? '准备中' : playing ? '播放中' : '已暂停');
+    overlay.progress(clock.time(), duration(), playing);
     overlay.volume(volume(client.store));
     overlay.playState(liked(client.store), playMode(client.store));
     if (!download) player.hud.visible = !(overlay.awake && overlay.showControls);
-    raf = requestAnimationFrame(loop);
   }
 
   /**
@@ -489,11 +557,11 @@ function start(client: Client): void {
    * the frames call for. Not at the cuts inside a run, whose camera move carries on across them.
    */
   function govern(gov: Governor, p: MvPlayer, shot: Shot | null, now: number): void {
-    gov.end(now, !p.transitioning);
     if (!shot || shot === onScreen || (shot.run && shot.run.start < shot.start)) return;
     const step = gov.wanted(1000 / Math.min(config.fpsCap || 60, 60), now);
     if (step === gov.step) return;
     gov.go(step, now);
+    lastPicture = NaN;
     p.engine.setPixelRatio(gov.pixelRatio);
     p.resize();
   }
@@ -509,18 +577,24 @@ function start(client: Client): void {
     if (job.cancelled) throw new Cancelled();
     const packReady = await checkPack();
     if (job.cancelled) throw new Cancelled();
+    const source = timingOf(config, song.id);
     let wordsFromPack = false;
+    let work: LyricLine[] | undefined;
     const prepared = await prepareSong(
       { id: song.id, name: song.name, artists: song.artists, audio, lyric, wiki, chorus, cover },
       {
         pause: () => (job.urgent ? yieldToPage() : whenIdle()),
-        sliceMs: job.urgent ? undefined : 3,
+        // Leave space for a frame even on 240–300 Hz displays.
+        sliceMs: job.urgent ? undefined : 1.5,
         cancelled: () => job.cancelled,
         onProgress: (stage, p) => job.progress?.(stage, p),
         // Word times found before (aligner pack) go in before the analysis reads the lyrics.
-        refineLines: async lines => {
-          const r = await cachedAlignment(song.id, lines);
-          wordsFromPack = !!r && applyAlignment(lines, r) > 0;
+        refineLines: async (lines, duration) => {
+          if (source === 'original' || (source === 'auto' && !needsAlignment(lines))) return;
+          work = audioLines(lines, lyric, duration);
+          const r = await cachedAlignment(song.id, work);
+          const found = r && resolvedLines(lines, work, r);
+          if (found) { lines.splice(0, lines.length, ...found); wordsFromPack = true; }
         },
         // Beats from the aligner pack (Beat This!), waited for: they decide the cuts. Ahead of time on the CPU.
         beats: packReady ? async (audio, duration) =>
@@ -528,6 +602,8 @@ function start(client: Client): void {
           : undefined,
       },
     );
+    sources.set(prepared, source);
+    if (work && !wordsFromPack) jobs.set(prepared, work);
     return { song: prepared, audio, wordsFromPack };
   }
 
@@ -537,7 +613,7 @@ function start(client: Client): void {
   function keep(g: Gathered): void {
     ready.set(g.song.id, g.song);
     if (g.wordsFromPack) aligned.set(g.song, 'aligned');
-    else if (needsAlignment(g.song.lines)) toAlign.set(g.song, g.audio);
+    else if (jobs.has(g.song)) toAlign.set(g.song, g.audio);
     while (ready.size > 3) ready.delete(ready.keys().next().value as number);
   }
   /**
@@ -545,16 +621,26 @@ function start(client: Client): void {
    * the found times replace it in place when the pack is done.
    */
   async function alignIfNeeded(target: PreparedSong): Promise<void> {
-    const audio = toAlign.get(target);
-    if (!audio) return;
+    const audio = toAlign.get(target), work = jobs.get(target);
+    if (!audio || !work) return;
     toAlign.delete(target);
-    if (!await checkPack()) return;
+    jobs.delete(target);
+    const fallback = () => {
+      if (sources.get(target) === 'audio') aligned.set(target, 'fallback');
+      else aligned.delete(target);
+    };
+    if (!await checkPack()) { fallback(); return; }
     aligned.set(target, 'aligning');
-    void alignSong(target.id, target.lines, target.duration, audio).then(r => {
-      const n = r ? applyAlignment(target.lines, r) : 0;
-      if (n) aligned.set(target, 'aligned'); else aligned.delete(target);
-      if (player?.song === target) describe(target);
-      if (n && obsSong?.song === target) void obsPublish(target);
+    void alignSong(target.id, work, target.duration, audio).then(r => {
+      if (sources.get(target) !== timingOf(config, target.id)) return;
+      const found = r && resolvedLines(target.lines, work, r);
+      if (found) {
+        target.lines = found;
+        aligned.set(target, 'aligned');
+        revisions.set(target, 1);
+        if (obsSong?.song === target) void obsPublish(target);
+      } else fallback();
+      if (player?.song === target) { describe(target); refreshPlan(); }
     });
   }
 
@@ -590,7 +676,7 @@ function start(client: Client): void {
     }
     // Already showing this song (reopened after closing): just take the loading note away. (Not while it is still
     // being built or warmed: the player has it from the start of the build.)
-    if (player?.song?.id === song.id && preparing?.id !== song.id) { overlay.status(null); resting = false; void obsPublish(player.song); return; }
+    if (player?.song?.id === song.id && sources.get(player.song) === timingOf(config, song.id) && preparing?.id !== song.id) { overlay.status(null); resting = false; void obsPublish(player.song); return; }
     // (A job for it dropped meanwhile — the MV page closed and opened again — is still winding down: begun anew.)
     if (preparing?.id === song.id && !preparing.cancelled) return;
     if (preparing) preparing.cancelled = true;
@@ -603,12 +689,14 @@ function start(client: Client): void {
     preparing = job;
     resting = false;
     pushState();
+    if (player?.song && player.song.id !== song.id) overlay.closePanel();
     overlay.setBackdrop(song.cover || null);
     overlay.setStructure([], '#ffffff');
     overlay.song({ name: song.name, artists: song.artists, cover: song.cover || null });
     overlay.mvInfo(null);
     try {
       let prepared = ready.get(song.id);
+      if (prepared && sources.get(prepared) !== timingOf(config, song.id)) prepared = undefined;
       if (!prepared) {
         overlay.status('正在读取歌曲…', { progress: 0.03 });
         // (A dropped job's beat tracking keeps reporting, and a job for the OBS page may outlive a failure to make the
@@ -620,10 +708,15 @@ function start(client: Client): void {
             { progress: stage === 'decode' ? 0.08 : stage === 'beats' ? 0.1 + 0.1 * p : 0.2 + 0.68 * p },
           );
         };
-        const g = (taken && await taken.done) || await gather(song, job);
+        const loaded = taken && await taken.done;
+        const g = loaded && sources.get(loaded.song) === timingOf(config, song.id) ? loaded : await gather(song, job);
         if (job.cancelled) return;
         keep(g);
         prepared = g.song;
+      }
+      if (sources.get(prepared) !== timingOf(config, song.id)) {
+        preparing = null;
+        return prepareCurrent();
       }
       await alignIfNeeded(prepared);
       if (job.cancelled) return;
@@ -639,10 +732,15 @@ function start(client: Client): void {
         plan(prepared, config);
       }
       await player.warm(yieldToPage, () => job.cancelled);
-      if (job.cancelled) return;
+      if (job.cancelled) {
+        // Closing during shader warmup must not make a half-warmed song look ready on reopen.
+        if (preparing === job && player.song === prepared) player.unload();
+        return;
+      }
       overlay.status(null);
       describe(prepared);
       preparing = null;
+      refreshPlan();
       prefetchNext();
     } catch (e) {
       // (The song comes off the player: 重试 used to find it “already showing” and uncover a dead canvas — black.)
@@ -679,12 +777,15 @@ function start(client: Client): void {
         overlay.stage.replaceChildren();
         throw (rendererError = new SourceError('显卡无法创建 WebGL 画面', '请更新显卡驱动，打开网易云“设置 → 常规 → 开启GPU加速”，然后重启网易云。'));
       }
-      governor = new Governor(p.engine.renderer.getContext() as WebGL2RenderingContext, ladder(pixelRatio('high')));
+      device = rendererName(p.engine.renderer.getContext()) || '未提供型号';
+      governor = new Governor(p.engine.renderer.getContext() as WebGL2RenderingContext, ladder(pixelRatio('high')), ms => meter.gpu(ms));
       p.resize();
       // Lost while playing: the song comes off it, and the waiting view offers to make the picture again.
       p.engine.renderer.domElement.addEventListener('webglcontextlost', () => {
         if (player !== p) return;
         if (preparing) preparing.cancelled = true;
+        device = '显卡连接中断';
+        meter.reset();
         p.unload();
         failed(null);
       });
@@ -697,7 +798,7 @@ function start(client: Client): void {
    * the MV not opening. Fonts that arrive after the wait are in the page for the words drawn from then on.
    */
   function fontsForOpening(): Promise<void> {
-    const loading = fonts ??= loadFonts(file => readPluginFile('fonts/' + file)).catch(e => {
+    const loading = fonts ??= loadFonts(fontSource, config.lyricFont).catch(e => {
       console.warn('[BetterMV] 字体', e);
       fonts = null;
     });
@@ -723,8 +824,11 @@ function start(client: Client): void {
       failed(e);
       return;
     }
+    lastPicture = NaN;
+    meter.reset();
     last = due = 0;
     governor?.reset();
+    meter.frameReady();
     if (!raf) raf = requestAnimationFrame(loop);
     // (A download in hand: the page shows how far it is.)
     if (download) { download.render(); return; }
@@ -739,6 +843,7 @@ function start(client: Client): void {
       if (preparing) preparing.cancelled = true;
       if (ahead) { ahead.job.cancelled = true; ahead = null; }
     }
+    meter.reset();
     cancelAnimationFrame(raf);
     raf = 0;
   }
@@ -782,6 +887,35 @@ function start(client: Client): void {
   obs.watch(st => { if (st.kind === 'on' && obsWas !== 'on') obsFollow(); obsWas = st.kind; });
   obsSync(config);
 
+  // A different timing source needs fresh, unmodified lyrics. Drop only that song's preparation.
+  function refreshPlan(): void {
+    clearTimeout(replan);
+    const active = overlay.visible ? player?.song : obsSong?.song ?? player?.song;
+    if (!active || download) return;
+    if (sources.get(active) !== timingOf(config, active.id)) {
+      ready.delete(active.id);
+      if (player?.song === active) player.unload();
+      if (obsSong?.song === active) obsSong = null;
+      if (preparing?.id === active.id) preparing.cancelled = true;
+      if (overlay.visible || obs.on) void prepareCurrent();
+      return;
+    }
+    replan = window.setTimeout(() => {
+      const song = player?.song;
+      if (download || preparing || !song || !player || planKey(config, song) === plannedWith) return;
+      plan(song, config);
+      describe(song);
+      void player.warm(nextFrame);
+    }, 350);
+  }
+  let hadPack = false;
+  watchPack(s => {
+    if (s.kind === 'ready' && !hadPack) {
+      for (const song of ready.values()) if (aligned.get(song) === 'fallback') sources.delete(song);
+      refreshPlan();
+    }
+    hadPack = s.kind === 'ready';
+  });
   listeners.push(c => {
     obsSync(c);
     pushState();
@@ -794,18 +928,10 @@ function start(client: Client): void {
     if (c.quality !== 'auto' && governor) { governor.step = 0; governor.reset(); }
     const pr = c.quality === 'auto' && governor ? governor.pixelRatio : pixelRatio(c.quality);
     // (Not while a download draws at its own size.)
-    if (player && !player.engine.fixedSize && pr !== player.engine.renderer.getPixelRatio()) { player.engine.setPixelRatio(pr); player.resize(); }
+    if (player && !player.engine.fixedSize && pr !== player.engine.renderer.getPixelRatio()) { lastPicture = NaN; player.engine.setPixelRatio(pr); player.resize(); }
     if (!c.prefetch && ahead) { ahead.job.cancelled = true; ahead = null; }
     prefetchNext();
-    // Replanned a moment after the last change (a few scenes clicked off in a row load once).
-    clearTimeout(replan);
-    replan = window.setTimeout(() => {
-      const song = player?.song;
-      if (!song || !player || planKey(config) === plannedWith) return;
-      plan(song, config);
-      describe(song);
-      void player.warm(nextFrame);
-    }, 350);
+    refreshPlan();
   });
 
   (window as any)[KEY] = {
