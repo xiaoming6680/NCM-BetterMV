@@ -36,6 +36,11 @@ function colours(p: { ink: THREE.Color; signal: THREE.Color; accent: THREE.Color
   const low = hue(p.signal), high = hue(p.accent.clone().lerp(p.signal, 0.15));
   const zenith = p.ink.clone().lerp(p.accent, 0.12).multiplyScalar(0.18).add(new THREE.Color(0.0015, 0.002, 0.004));
   const horizon = p.ink.clone().lerp(p.accent, 0.3).multiplyScalar(0.3).add(new THREE.Color(0.003, 0.004, 0.008));
+  // Colour separation between the oxygen-green hem and the high, cooler curtain.
+  low.lerp(new THREE.Color(0.016, 0.91, 0.85), 0.54);
+  high.lerp(new THREE.Color(0.19, 0.16, 0.94), 0.68);
+  zenith.lerp(new THREE.Color(0.002, 0.004, 0.034), 0.7);
+  horizon.lerp(new THREE.Color(0.01, 0.042, 0.084), 0.56);
   return { uLow: { value: u3(low) }, uHigh: { value: u3(high) }, uPaper: { value: u3(hue(p.paper)) }, uZenith: { value: u3(zenith) }, uHorizon: { value: u3(horizon) } };
 }
 
@@ -281,7 +286,8 @@ export class Aurora implements MvScene {
     (u.uCam.value as THREE.Vector3).copy(cam.position);
     u.uT.value = t;
     // Brightness with the song's loudness (a quieter base in calm sections).
-    u.uI.value = (loud ? 0.75 : 0.45) + (this.soft ? 0.5 : 0.75) * music.env('rms', t);
+    const sustain = this.soft ? music.pulse('accent', t, 0.84) : 0;
+    u.uI.value = (loud ? 0.75 : 0.45) + (this.soft ? 0.5 : 0.75) * music.env('rms', t) + 0.29 * sustain;
     // The folds drift with the tempo; each snare shoves them on.
     const n = lastIndex(this.snares, t);
     let shove = 0;
@@ -293,7 +299,8 @@ export class Aurora implements MvScene {
     u.uFlow.value = 0.5 * music.visual.position(t) * (this.soft ? 0.45 : 0.7) + (this.soft ? 0.4 : 1) * shove;
     // Looking up in a chorus: the curtains come overhead.
     // (Elsewhere a sheet half overhead is seen edge-on as an odd blob: only a chorus brings them all the way over.)
-    u.uOver.value = shot.variant === 'up' && loud ? smooth((t - shot.start) / 2.5) : 0;
+    u.uOver.value = shot.variant === 'up' && loud ? smooth((t - shot.start) / 2.5)
+      : shot.variant === 'wide' && this.soft && loud ? 0.62 * smooth((t - shot.start) / 3.5) : 0;
     u.uExposure.value = 1;
 
     let m = 0;

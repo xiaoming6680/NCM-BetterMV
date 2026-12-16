@@ -162,7 +162,7 @@ function ramp(p: Look): string {
 const vec3 COLD = ${v3(cold)}, WARM = ${v3(warm)}, HOT = ${v3(hot)}, WHITE = ${v3(white)};
 vec3 ramp(float h, float w) {
   vec3 c = h < 0.5 ? mix(COLD, WARM, h / 0.5) : h < 1.3 ? mix(WARM, HOT, (h - 0.5) / 0.8) : mix(HOT, WHITE, min(1.0, (h - 1.3) / 1.2) * 0.7);
-  return mix(c, WHITE, clamp(w, 0.0, 1.0) * 0.8);
+  return mix(c, WHITE, clamp(w, 0.0, 1.0) * 0.58);
 }`;
 }
 
@@ -206,11 +206,11 @@ void main() {
   float up = position.y;
   // (Cold pillars are near dark: the disc lights where the rings have been and where the music stands it up.)
   float lit = 0.12 + 0.88 * smoothstep(0.0, 0.7, st.g + st.b);
-  vec3 c = ramp(st.g, st.b) * (0.12 + 0.88 * pow(up, 1.8)) * lit;
+  vec3 c = ramp(st.g, st.b) * (0.05 + 0.67 * up) * lit;
   // A standing needle: a dim stem in its band's colour (bass the second colour, treble the main) and a hot tip.
   vec3 needle = mix(WARM * 1.6, HOT, smoothstep(0.1, 0.75, band));
-  c += mix(needle, WHITE, 0.45 * pow(up, 8.0)) * on * (0.04 + 1.8 * pow(up, 7.0)) * (0.5 + 0.8 * s);
-  if (normal.y > 0.5) c *= 1.4;
+  c += mix(needle, WHITE, 0.28 * up) * on * (0.035 + 0.95 * up) * (0.5 + 0.8 * s);
+  c *= normal.y > 0.5 ? 1.13 : (0.33 + 0.14 * normal.x);
   c = mix(c * (1.0 - lone * 0.5), WHITE * 0.9, lone * smoothstep(0.88, 1.0, up) * 0.85);
   c *= mix(0.25, 1.0, edge);
   vColor = c;
@@ -283,10 +283,63 @@ void main() {
 
 // ── The scene ────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** Narrow beams along the rim of the stage. A single instanced draw, anchored in the same world as the pillars. */
+function stageLights(p: SceneInit['palette']) {
+  const count = 16;
+  const geometry = new THREE.InstancedBufferGeometry();
+  const cylinder = new THREE.CylinderGeometry(0.28, 5, 1, 12, 1, true);
+  geometry.setAttribute('position', cylinder.getAttribute('position'));
+  geometry.setIndex(cylinder.index);
+  geometry.instanceCount = count;
+  const turns = Float32Array.from({ length: count }, (_, i) => i * Math.PI * 2 / count);
+  geometry.setAttribute('aAngle', new THREE.InstancedBufferAttribute(turns, 1));
+  const u = {
+    uClock: { value: 0 }, uLevel: { value: 0 }, uFan: { value: 0 },
+    uCool: { value: hue(p.accent).lerp(new THREE.Color(0.11, 0.28, 1), p.mono ? 0.92 : 0.38) },
+    uWarm: { value: hue(p.signal).lerp(new THREE.Color(1, 0.32, 0.08), p.mono ? 0.92 : 0.38) },
+  };
+  const material = new THREE.ShaderMaterial({
+    uniforms: u, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */ `
+      attribute float aAngle;
+      uniform float uClock, uFan;
+      uniform vec3 uCool, uWarm;
+      varying vec3 vLight;
+      varying float vHeight;
+      void main() {
+        float a = aAngle;
+        vec3 dir = vec3(cos(a), 0., sin(a));
+        float pair = step(0.0, sin(4. * a + 0.4));
+        float turn = a + 0.42 * sin(uClock * 0.81 + pair * 3.14) + 0.28;
+        float r = mix(47., 20. + 8. * cos(uClock + a * 2.), uFan);
+        vec3 source = 50. * dir + vec3(0., 22. + 4. * pair, 0.);
+        vec3 target = vec3(r * cos(turn), 0., r * sin(turn));
+        vec3 axis = normalize(source - target);
+        vec3 side = normalize(cross(axis, dir));
+        vHeight = position.y + 0.5;
+        vec3 pos = mix(target, source, vHeight) + side * position.x + cross(side, axis) * position.z;
+        vLight = mix(uCool, uWarm, pair);
+        gl_Position = projectionMatrix * viewMatrix * vec4(pos, 1.);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float uLevel;
+      varying vec3 vLight;
+      varying float vHeight;
+      void main() {
+        float h = clamp(vHeight, 0., 1.);
+        gl_FragColor = vec4(vLight, uLevel * h * (0.15 + 0.78 * h * h));
+      }`,
+  });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.frustumCulled = false;
+  return { mesh, u };
+}
+
 export class Pillars implements MvScene {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.5, 2000);
   private rings: Ring[];
+  private lights?: ReturnType<typeof stageLights>;
   private ringT: Float64Array;
   private stateRT = new THREE.WebGLRenderTarget(N, N, { type: THREE.HalfFloatType, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
   private stateScene = new THREE.Scene();
@@ -310,6 +363,10 @@ export class Pillars implements MvScene {
   constructor(init: SceneInit, look: 'pulse' | 'ballad' = 'pulse', seed = 1) {
     const { palette, music } = init;
     this.soft = look === 'ballad';
+    if (!this.soft) {
+      this.lights = stageLights(palette);
+      this.scene.add(this.lights.mesh);
+    }
     // (The same spectrogram the other plates read: one FFT per column for the whole MV.)
     this.spec = Spectrogram.of(init.stereo, music.duration + 8, NB, 30);
     this.specTex.minFilter = this.specTex.magFilter = THREE.LinearFilter;
@@ -460,6 +517,14 @@ export class Pillars implements MvScene {
     this.stateU.uWarm.value = (loud ? 0.08 : 0.02) + 0.08 * music.env('rms', t) * (this.soft ? 0.7 : 1);
     this.stateU.uT.value = t;
     this.spectrumAt(t);
+    if (this.lights) {
+      const { mesh, u } = this.lights;
+      const kick = music.pulse('kick', t, 0.18), snare = music.pulse('snare', t, 0.34);
+      u.uClock.value = music.visual.seconds(t);
+      u.uFan.value = smooth((sec.energy - 0.4) / 0.48) * (0.76 + 0.24 * kick);
+      u.uLevel.value = (loud ? 1 : 0.45) * (0.18 * music.env('mid', t) + 0.72 * snare + 0.42 * kick);
+      mesh.visible = u.uLevel.value > 0.013;
+    }
 
     // The words: each line one block standing over the disc, where the slowly circling camera keeps it in view while
     // it is sung (lyricBlock.ts); the camera turning past it shows it standing in the world.
@@ -471,7 +536,7 @@ export class Pillars implements MvScene {
       return smooth((s.depth(time) - 8) / 6);
     });
 
-    ctx.fx.bloom = 0.45;
+    ctx.fx.bloom = this.soft ? 0.27 : 0.17;
     ctx.fx.vignette = 0.55;
     ctx.fx.grain = 0.03;
   }

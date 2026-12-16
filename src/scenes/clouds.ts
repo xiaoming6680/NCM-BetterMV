@@ -301,6 +301,50 @@ const SKY = /* glsl */ `
 /** The camera at time t on a shot: where it is and where it looks. */
 interface Pose { pos: THREE.Vector3; quat: THREE.Quaternion }
 
+/** A flock far above the ink wash. One instanced silhouette; the two folded wings hinge about the body. */
+function inkFlock(side: number) {
+  const g = new THREE.InstancedBufferGeometry();
+  const pos: number[] = [];
+  for (const sign of [-1, 1]) {
+    pos.push(0, 0, 0.32, sign * 0.46, 0.19, 0.18, 0, 0, -0.19,
+      sign * 0.46, 0.19, 0.18, sign, 0.14, -0.42, 0, 0, -0.19);
+  }
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.instanceCount = 11;
+  const random = rng(0x49b);
+  g.setAttribute('aBird', new THREE.InstancedBufferAttribute(
+    Float32Array.from({ length: g.instanceCount * 3 }, () => random()), 3));
+  const u = { uAge: { value: 0 }, uSide: { value: Math.sign(side) }, uAspect: { value: 1 } };
+  const mat = new THREE.ShaderMaterial({
+    uniforms: u, side: THREE.DoubleSide, transparent: true, depthWrite: false,
+    vertexShader: /* glsl */ `
+      uniform float uAge, uSide, uAspect;
+      attribute vec3 aBird;
+      varying float vOpacity;
+      void main(){
+        float age = uAge - aBird.x * 1.2;
+        float k = clamp(age / 6., 0., 1.);
+        float flap = sin(age * (5.7 + aBird.y) + 18. * aBird.z);
+        float depth = 240. + aBird.z * 180. + 90. * k;
+        vec3 wing = position;
+        wing.y += abs(wing.x) * flap * 0.48;
+        wing.x *= 1.0 - 0.23 * abs(flap);
+        wing.z -= 0.28 * wing.x;
+        float x = uSide * (-0.38 + 0.44 * k - aBird.x * 0.08) * min(1.77, uAspect);
+        float y = 0.10 + 0.10 * k + 0.084 * aBird.y + 0.005 * flap;
+        vec3 center = vec3(x, y, -1.) * depth;
+        gl_Position = projectionMatrix * viewMatrix * vec4(cameraPosition + center + wing * 4.2, 1.);
+        vOpacity = (0.82 - 0.32 * aBird.z) * smoothstep(0., 0.55, age) * (1. - smoothstep(0.78, 1., k));
+      }`,
+    fragmentShader: /* glsl */ `
+      varying float vOpacity;
+      void main() { gl_FragColor = vec4(0.026, 0.022, 0.02, vOpacity); }`,
+  });
+  const mesh = new THREE.Mesh(g, mat);
+  mesh.frustumCulled = false;
+  return { mesh, u };
+}
+
 export class Clouds implements MvScene {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(48, 16 / 9, 1, 60000);
@@ -313,6 +357,7 @@ export class Clouds implements MvScene {
   private sky: THREE.ShaderMaterial;
   private invVP = new THREE.Matrix4();
   private sunDir: THREE.Vector3;
+  private birds?: ReturnType<typeof inkFlock>;
   private speed: number;
   private blocks: LyricBlocks;
   /** Consecutive lines step across the sky (left, right, middle), so one being passed never sits on the next. */
@@ -330,13 +375,18 @@ export class Clouds implements MvScene {
     // The sun low ahead, a little to one side (the camera flies towards −z).
     const side = (rng(Math.round(init.music.duration * 1000))() < 0.5 ? -1 : 1) * 0.22;
     this.sunDir = new THREE.Vector3(side, Math.sin(THREE.MathUtils.degToRad(1.6)), -1).normalize();
+    if (ink) {
+      this.birds = inkFlock(side);
+      this.scene.add(this.birds.mesh);
+    }
     // The light from the palette: the sun warmed towards the signal, the sky from ink to the cover's own colours.
     const lin = (c: THREE.Color) => new THREE.Vector3(c.r, c.g, c.b);
-    const warm = new THREE.Color(1.0, 0.62, 0.38).lerp(palette.signal, 0.35);
+    const warm = new THREE.Color(1.0, 0.46, 0.16).lerp(palette.signal, 0.29);
     // Late dusk: a low, deep sun, the sky darkening overhead (the words, light, read against it).
     const sun = warm.clone().multiplyScalar(1.15);
     const zenith = palette.ink.clone().lerp(palette.accent, 0.12).multiplyScalar(0.6).add(new THREE.Color(0.006, 0.01, 0.03));
-    const horizon = warm.clone().lerp(palette.paper, 0.15).multiplyScalar(0.3);
+    const horizon = warm.clone().lerp(palette.paper, 0.10).multiplyScalar(0.42);
+    if (!ink) zenith.lerp(new THREE.Color(0.055, 0.046, 0.15), 0.46);
     const glow = warm.clone().multiplyScalar(0.9);
     const ambTop = zenith.clone().multiplyScalar(1.6).add(new THREE.Color(0.012, 0.018, 0.045));
     const ambBot = palette.accent.clone().multiplyScalar(0.04).add(new THREE.Color(0.02, 0.016, 0.028));
@@ -390,6 +440,9 @@ export class Clouds implements MvScene {
   }
 
   resize(aspect: number): void {
+    // Both the cloud light and the disc use this vector. Keep the entire sun inside a 9:16 frame.
+    const offset = Math.min(0.22, 0.13 * aspect);
+    this.sunDir.set(Math.sign(this.sunDir.x) * offset, Math.sin(THREE.MathUtils.degToRad(1.6)), -1).normalize();
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     this.blocks.setAspect(aspect);
@@ -431,27 +484,29 @@ export class Clouds implements MvScene {
    */
   private pose(t: number, shot: Shot, out: Pose): Pose {
     const random = rng(shot.seed);
-    const sk = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start));
+    const sk = this.init.music.visual.progress(t, shot.start, shot.end);
     const side = random() < 0.5 ? -1 : 1;
-    const z = -t * this.speed;
-    const sway = Math.sin(t * 0.21) * 60;
+    const clock = this.init.music.visual.seconds(t);
+    const z = -clock * this.speed;
+    const sway = Math.sin(clock * 0.21) * 60;
     // The speeding-up cuts of a run change only the heading: one height for the whole run (a climb out of a cloud
     // on every beat would white the frame out on every beat).
     const variant = shot.run ? 'skim' : shot.variant;
-    let y = 3250, pitch = -0.1, bank = Math.sin(t * 0.17) * 0.03 * side, yaw = side * 0.08;
+    let y = 3250, pitch = -0.1, bank = Math.sin(clock * 0.17) * 0.03 * side, yaw = side * 0.08;
     if (variant === 'skim') {
-      y = 3010 + Math.sin(t * 0.33) * 40;
+      y = 3010 + Math.sin(clock * 0.33) * 40;
       pitch = -0.02;
-      bank = Math.sin(t * 0.25) * 0.05;
+      bank = Math.sin(clock * 0.25) * 0.05;
       yaw = side * 0.05;
     } else if (variant === 'rise') {
-      const k = smooth(clamp01((t - shot.start) / Math.max(2, Math.min(6, (shot.end - shot.start) * 0.6))));
+      const start = this.init.music.visual.seconds(shot.start);
+      const k = smooth(clamp01((clock - start) / Math.max(2, Math.min(6, (this.init.music.visual.seconds(shot.end) - start) * 0.6))));
       y = lerp(2650, 3230, k);
       pitch = lerp(0.12, -0.06, inOutCubic(sk));
       yaw = side * lerp(0.02, 0.1, sk);
     }
     out.pos.set(sway, y, z);
-    out.quat.setFromEuler(new THREE.Euler(pitch, yaw, bank, 'YXZ'));
+    out.quat.setFromEuler(new THREE.Euler(pitch, yaw * Math.min(1, this.camera.aspect * 0.68), bank, 'YXZ'));
     return out;
   }
 
@@ -477,6 +532,13 @@ export class Clouds implements MvScene {
     } else (mu.uBump.value as THREE.Vector4).set(0, 0, 1000, 0);
     mu.uSteps.value = this.scale >= 0.55 ? 40 : 48;
     this.sky.uniforms.uKick.value = kick;
+    if (this.birds) {
+      // Only once on the ascent into an instrumental phrase, never across a rapid camera run.
+      const age = music.visual.seconds(t) - music.visual.seconds(shot.start);
+      this.birds.mesh.visible = !shot.run && !shot.section.vocal && shot.variant === 'rise' && age < 7.2;
+      this.birds.u.uAge.value = age;
+      this.birds.u.uAspect.value = ctx.aspect;
+    }
 
     // The words: each line one block standing in the sky ahead (lyricBlock.ts). The flight is fast: a long line is
     // carried ahead until it is within `far`, then stays, and the camera comes up to it as the line ends and flies on

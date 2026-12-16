@@ -9,7 +9,7 @@
 // whole MV is this scope in phosphor green; `xy-near` and `xy-angle` frame it closer or from the side.
 import * as THREE from 'three';
 import type { FrameCtx, MvScene, SceneInit } from './types.ts';
-import { clamp01, narrowness, rng } from './types.ts';
+import { clamp01, fitFov, narrowness, rng } from './types.ts';
 import { LineBatch } from '../render/lines.ts';
 import { BeamBatch } from '../render/beam.ts';
 import { LyricRig } from './lyricRig.ts';
@@ -46,7 +46,7 @@ export class ScopeScene implements MvScene {
   constructor(private init: SceneInit) {
     this.scene.background = init.palette.ink.clone();
     this.xyMusic = !!init.xyMusic;
-    this.beam = new BeamBatch(24000, this.xyMusic ? PHOSPHOR : init.palette.signal, SIGMA);
+    this.beam = new BeamBatch(24000, this.xyMusic ? PHOSPHOR : init.palette.signal.clone().lerp(init.palette.paper, .35), SIGMA);
     const text = (s: string) => {
       const m = textMesh(s, 'light', 0.13, { px: 72, halo: 'none' });
       m.material.toneMapped = false;
@@ -66,9 +66,10 @@ export class ScopeScene implements MvScene {
 
   resize(aspect: number): void {
     this.camera.aspect = aspect;
+    this.camera.fov = this.xyMusic ? 40 : fitFov(40, aspect, 1.35);
     this.camera.updateProjectionMatrix();
     // The words' frame, as wide as the view is at its height (a portrait frame: a third as wide; rows wrap sooner).
-    this.rig.frame = { vh: H * 1.1, vw: W * 0.95 * narrowness(aspect) };
+    this.rig.frame = { vh: H * 1.1, vw: W * .95 * (this.xyMusic ? narrowness(aspect) : narrowness(Math.max(aspect, 1.35))) };
   }
 
   setViewport(width: number, height: number, pixelRatio: number): void {
@@ -159,7 +160,7 @@ export class ScopeScene implements MvScene {
         let m = 0.05;
         for (let k = 0; k < n; k += 4) m = Math.max(m, Math.abs(this.mono(i0 + k)));
         const gain = Math.min(4, 0.9 / m) * (H / 2) * 0.9;
-        const I = (a === 0 ? 1 : 0.5 * Math.pow(0.55, a)) * (1 + 0.4 * music.pulse('kick', t, 0.1));
+        const I = (a === 0 ? 2.2 : .72 * Math.pow(.56, a)) * (1 + 0.4 * music.pulse('kick', t, 0.1));
         let px = -W / 2, py = this.mono(i0) * gain;
         for (let k = 1; k <= n; k++) {
           const x = -W / 2 + k * dx, y = this.mono(i0 + k) * gain;
@@ -174,7 +175,7 @@ export class ScopeScene implements MvScene {
     for (const r of [this.readout, this.readoutXy]) r.material.color.copy(this.xyMusic ? PHOSPHOR : palette.paper).multiplyScalar(this.xyMusic ? 0.35 : 0.6);
 
     // A fixed camera on the scope, drifting in a little; closer, or from the side, for oscilloscope music.
-    const cam = this.camera, k = clamp01(ctx.shotT / Math.max(0.2, shot.end - shot.start));
+    const cam = this.camera, k = music.visual.progress(t, shot.start, shot.end);
     if (shot.variant === 'xy-near') {
       cam.position.set(0.12 * side * (1 - k), 0.05, 5.2 - 0.4 * k);
       cam.lookAt(0, 0, 0);

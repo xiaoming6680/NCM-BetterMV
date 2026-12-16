@@ -26,8 +26,12 @@ const vertexShader = /* glsl */ `
   void main() {
     vec3 p = position;
     p.z *= uScatter;
-    p.x += sin(uTime * 0.3 + aSeed.x * 6.28) * 0.18 * uScatter;
-    p.y += cos(uTime * 0.25 + aSeed.y * 6.28) * 0.18 * uScatter;
+    // Defocused lights fan out in depth. They return to the exact cover grid on the focus pull.
+    float haze = smoothstep(0.24, 1.0, uScatter);
+    p.x *= 1.0 + haze * (0.82 + 0.2 * sin(position.y + uTime * 0.21));
+    p.y += (0.7 * sin(position.x * 0.72 + uTime * 0.21) + position.y * 0.16) * haze;
+    p.x += sin(uTime * 0.3 + aSeed.x * 6.28) * 0.25 * uScatter;
+    p.y += cos(uTime * 0.25 + aSeed.y * 6.28) * 0.25 * uScatter;
     // A share of the lights drift upwards like lanterns.
     float lantern = step(0.82, aSeed.z) * uRise;
     p.y += lantern * (mod(uTime * (0.2 + aSeed.w * 0.3) + aSeed.w * 30.0, 16.0) - 4.0);
@@ -36,12 +40,21 @@ const vertexShader = /* glsl */ `
     float d = max(0.1, -mv.z);
     float coc = abs(d - uFocus) * uAperture;
     float size = (${DOT.toFixed(4)} + coc) * uPxPerUnit / d;
-    gl_PointSize = min(size, 360.0);
+    gl_PointSize = min(size, 256.0);
     float k = ${DOT.toFixed(4)} / (${DOT.toFixed(4)} + coc);
-    vA = clamp(k * k * 1.6, 0.012, 0.9) * uGain * aWeight;
+    // A constant minimum opacity made thousands of overlapping discs turn into a white square.
+    // Thin out the far plane instead. Keep a much smaller set of defocused highlights.
+    float light = smoothstep(0.984, 0.998, aSeed.y);
+    float body = min(k * k * 1.5, 0.94) * (1.0 - 0.50 * haze);
+    // Broad discs cover hundreds of other samples. Fade to a stable quarter of the diffuse
+    // samples with the same integrated light. Keep all isolated highlights and in-focus detail.
+    float thin = smoothstep(0.72, 1.65, coc) * smoothstep(20.0, 58.0, size);
+    float density = mix(1.0, step(0.75, aSeed.w) * 4.0, thin);
+    vA = (body * density + light * haze * 0.22) * uGain * aWeight;
+    vColor = mix(aColor, aColor * mix(vec3(0.36,0.82,1.28),vec3(1.45,0.88,0.49),aSeed.x),
+                 haze * (0.38 + 0.62 * light));
     vDefocus = clamp(coc / 0.6, 0.0, 1.0);
-    vColor = aColor;
-    gl_Position = projectionMatrix * mv;
+    gl_Position = vA < 0.0001 ? vec4(2., 2., 2., 1.) : projectionMatrix * mv;
   }`;
 
 const fragmentShader = /* glsl */ `
@@ -50,8 +63,8 @@ const fragmentShader = /* glsl */ `
   void main() {
     float r = length(gl_PointCoord - 0.5) * 2.0;
     if (r > 1.0) discard;
-    float disc = smoothstep(1.0, mix(0.55, 0.9, vDefocus), r);
-    float rim = mix(1.0, 0.7 + 0.45 * smoothstep(0.45, 0.95, r), vDefocus);
+    float disc = 1.0 - smoothstep(mix(0.68, 0.96, vDefocus), 1.0, r);
+    float rim = mix(1.0, 0.65 + 0.66 * smoothstep(0.74, 0.94, r), vDefocus);
     gl_FragColor = vec4(vColor * rim, vA * disc);
   }`;
 
@@ -131,12 +144,10 @@ export class Bokeh implements MvScene {
   update(ctx: FrameCtx): void {
     const { t, music, shot } = ctx;
     const u = this.material.uniforms;
-    const k = clamp01(ctx.shotT / Math.max(0.5, shot.end - shot.start));
+    const k = music.visual.progress(t, shot.start, shot.end);
     const random = rng(shot.seed);
     const side = random() < 0.5 ? -1 : 1;
     const rms = music.env('rms', t);
-    const info = music.at(t);
-    const beat = 60 / Math.max(40, info.bpm);
     const cam = this.camera;
     const target = new THREE.Vector3(0, 0, 0);
     let dist = 16, focusOffset = 0, scatter = 1, rise = 0, aperture = 0.22;
@@ -150,10 +161,10 @@ export class Bokeh implements MvScene {
       }
       case 'focus': {
         // Pull focus onto the picture over the first bar and a half while the lights gather into it.
-        const pull = smooth(ctx.shotT / (beat * 6));
+        const pull = smooth((music.visual.position(t) - music.visual.position(shot.start)) / 6);
         dist = lerp(17.5, 15.5, inOutCubic(k));
         focusOffset = lerp(-8, 0, pull);
-        scatter = lerp(1, 0.12, pull);
+        scatter = lerp(1, 0.035, pull);
         az = side * lerp(0.08, -0.05, k);
         break;
       }
@@ -194,7 +205,7 @@ export class Bokeh implements MvScene {
     u.uPxPerUnit.value = this.height / (2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2));
     u.uGain.value = 0.8 + rms * 0.35 + 0.18 * hit;
 
-    ctx.fx.bloom = this.init.palette.light ? 0.12 : 0.5 + rms * 0.3;
+    ctx.fx.bloom = this.init.palette.light ? 0.12 : 0.22 + rms * 0.12;
     // Each line a card just in front of the picture, to one side (alternating), turned a little towards the middle;
     // as far out of focus as a light at its depth would be.
     const aspect = ctx.aspect;

@@ -9,7 +9,7 @@
 // (looking up at the signs, slower).
 import * as THREE from 'three';
 import type { FrameCtx, MvScene, SceneInit, Shot } from './types.ts';
-import { fitFov, lerp, rng, smooth, snap } from './types.ts';
+import { fitFov, rng, smooth } from './types.ts';
 import { LyricGates, chunksOf, type Chunk } from './lyricSpace.ts';
 import type { Music } from '../director/music.ts';
 import { hasCjk } from '../render/text.ts';
@@ -24,7 +24,12 @@ const FACADE_VERT = /* glsl */ `varying vec3 vW; void main() { vW = (modelMatrix
 const FACADE_FRAG = /* glsl */ `
   uniform sampler2D uCover;
   uniform vec3 uWall, uWarm, uFogC, uCam;
-  uniform float uGround;
+  uniform float uGround, uBeat;
+  float h21(vec2 p);
+  vec3 strip(float side, float bay) {
+    float warm = step(.6, h21(vec2(side, bay)));
+    return mix(vec3(.035,.46,.82), uWarm, warm) * (.27 + .55*h21(vec2(bay, side))) * (1. + .4*uBeat);
+  }
   varying vec3 vW;
   float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
   float n2(vec2 p) {
@@ -38,6 +43,12 @@ const FACADE_FRAG = /* glsl */ `
       // The wet street: nearly black, a little sheen, the wet patches darker and glossier.
       float wet = smoothstep(0.45, 0.65, n2(vW.xz * 0.9) * 0.6 + n2(vW.xz * 0.23) * 0.4);
       col = uWall * mix(0.35, 0.18, wet);
+      // Wet cobbles mirror the lit fascia and the broken curb, in street coordinates.
+      float ripple = n2(vW.xz * vec2(6., 38.));
+      float dx = 4.2 - abs(vW.x) + .2 * (ripple - .5);
+      vec3 reflected = strip(sign(vW.x), floor((vW.z + .27*ripple)/3.5));
+      col += reflected * (.06 + .63*wet) * (.12 + .78*ripple) * exp(-1.16*abs(dx));
+      col += reflected * exp(-42.*abs(dx-.65)) * step(.22, fract(vW.z * .5)) * .6;
       // The glow at the far end, caught down the middle of the wet street.
       col += uFogC * (0.25 + 0.35 * wet) * exp(-abs(vW.x) * 0.8) * exp(-d * 0.012);
     } else {
@@ -71,7 +82,10 @@ const FACADE_FRAG = /* glsl */ `
       float transom = 1.0 - (1.0 - smoothstep(0.0, 0.03, abs(vW.y - 2.1)));
       float door = step(0.62, bf) * step(bf, 0.8) * step(vW.y, 2.1);
       vec3 inside = sc * (0.025 + 0.11 * ceil) * transom * (1.0 - 0.5 * door);
-      col = mix(col, on > 0.5 ? inside : shutter, shop * frame);
+      col = mix(col, on > 0.5 ? inside * 1.8 : shutter, shop * frame);
+      vec3 lamp = strip(side, bay);
+      col += lamp * (1.6*exp(-28.*abs(vW.y-2.69)) + .18*exp(-2.1*abs(vW.y-2.69))) * frame;
+      col += lamp * exp(-70.*abs(bf-.052)) * shop * (.08+.76*on);
     }
     col = mix(uFogC, col, exp(-d * 0.018));
     gl_FragColor = vec4(col, 1.0);
@@ -117,7 +131,7 @@ const BOARD_FRAG = /* glsl */ `
     // Distance in from the board's edge (metres).
     vec2 e = (1.0 - abs(vQ)) * vSize * 0.5;
     float edge = min(e.x, e.y);
-    float tube = exp(-pow((edge - 0.07) / 0.016, 2.0));
+    float tube = exp(-pow(abs(edge - 0.07) / 0.016, 2.0));
     if (uMirror > 0.5) {
       // The smear: the tube's colour, brightest near the board's foot of the image, soft at the sides, broken by the
       // wet street's ripples.
@@ -140,8 +154,8 @@ const BOARD_DEPTH_FRAG = /* glsl */ `
 
 /** The camera's distance along the street at t: a step on every beat, pushed off at its start, gliding the rest. */
 function walked(music: Music, t: number): number {
-  const pos = music.visual.position(t), i = Math.floor(pos), f = pos - i;
-  return STEP * (i + lerp(f, snap(f / 0.4), 0.45));
+  const pos = music.visual.position(t);
+  return STEP * (pos + .025 * Math.sin(2 * Math.PI * pos));
 }
 
 /** A chunk's sign: its words' rough width at the sign's em (shrunk to fit the board, as the gates shrink it). */
@@ -173,7 +187,7 @@ export class NeonScene implements MvScene {
     const { palette, music, lyrics } = init;
     const wall = palette.ink.clone().multiplyScalar(0.18).add(new THREE.Color(0.006, 0.006, 0.01));
     const warm = new THREE.Color(1.0, 0.62, 0.3).lerp(palette.paper, 0.3);
-    const glow = palette.accent.clone().lerp(palette.signal, 0.3).multiplyScalar(0.35);
+    const glow = palette.accent.clone().lerp(palette.signal, 0.3).multiplyScalar(0.35).add(new THREE.Color(.026,.084,.16));
     const fogC = glow.clone().multiplyScalar(0.5).add(wall);
     this.scene.background = wall.clone();
 
@@ -194,7 +208,7 @@ export class NeonScene implements MvScene {
     // The two facades and the street, as long as the song walks.
     const length = walked(music, music.duration) + AHEAD + 120;
     const surface = (ground: boolean) => {
-      const u = { uCover: { value: init.cover }, uWall: { value: wall }, uWarm: { value: warm }, uFogC: { value: fogC }, uCam: { value: new THREE.Vector3() }, uGround: { value: ground ? 1 : 0 } };
+      const u = { uCover: { value: init.cover }, uWall: { value: wall }, uWarm: { value: warm }, uFogC: { value: fogC }, uCam: { value: new THREE.Vector3() }, uGround: { value: ground ? 1 : 0 }, uBeat: { value: 0 } };
       this.wallU.push(u);
       return new THREE.ShaderMaterial({ vertexShader: FACADE_VERT, fragmentShader: FACADE_FRAG, uniforms: u, side: THREE.DoubleSide });
     };
@@ -307,7 +321,11 @@ export class NeonScene implements MvScene {
     this.camera.position.copy(eye);
     this.camera.lookAt(target);
     this.camera.updateMatrixWorld();
-    for (const u of this.wallU) (u.uCam.value as THREE.Vector3).copy(eye);
+    const beat = music.pulse('kick', t, .2);
+    for (const u of this.wallU) {
+      (u.uCam.value as THREE.Vector3).copy(eye);
+      u.uBeat.value = beat;
+    }
     // A snare makes the newest lit sign buzz (a quick flutter of its tube).
     let bi = -1;
     for (let lo = 0, hi = this.buzz.length; lo < hi;) { const mid = (lo + hi) >> 1; if (this.buzz[mid] <= t) { bi = mid; lo = mid + 1; } else hi = mid; }

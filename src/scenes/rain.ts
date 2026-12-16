@@ -32,7 +32,16 @@ const fragmentShader = /* glsl */ `
 
   /** The city beyond the glass at q (frame units: height 1, centred), its focus 0 (all bokeh) .. 1 (sharp lights). */
   vec3 city(vec2 q, float focus) {
-    vec3 col = texture2D(uCover, q * 0.55 + 0.5 + vec2(uDrift * 0.5, 0.0), 6.0).rgb * 0.2;
+    vec3 col = texture2D(uCover, q * 0.55 + 0.5 + vec2(uDrift * 0.5, 0.0), 6.0).rgb * 0.063;
+    // Street level stays in the same world as the distant lights, including in each drop's refraction.
+    float street = q.y + 0.19;
+    float x = q.x + uDrift * 0.7;
+    float roof = 0.14 + 0.28 * h21(vec2(floor(x * 9.0), 4.2));
+    float night = smoothstep(roof - 0.045, roof + 0.1, street);
+    col += mix(vec3(0.007, 0.014, 0.034), vec3(0.038, 0.073, 0.15), night);
+    float lane = abs(fract(0.94 * x + uTime * 0.065) - 0.5);
+    float headlights = exp(-lane * 32.0) * exp(-abs(street) * 52.0);
+    col += vec3(1., 0.48, 0.18) * headlights * uLights;
     for (int L = 0; L < 2; L++) {
       float cell = L == 0 ? 0.12 : 0.065;
       vec2 g = (q + vec2(uDrift * (L == 0 ? 1.0 : 0.7), 0.0)) / cell;
@@ -44,13 +53,16 @@ const fragmentShader = /* glsl */ `
         vec2 centre = id + vec2(float(i), float(j)) + 0.2 + 0.6 * h22(c + 3.1);
         vec3 lc = texture2D(uCover, (centre * cell - vec2(uDrift * (L == 0 ? 1.0 : 0.7), 0.0)) * 0.55 + 0.5, 1.5).rgb;
         float lum = luma(lc);
-        lc = max(mix(vec3(lum), lc, 1.6), 0.0);
+        // On monochrome artwork, keep warm streetlights distinct from cool, distant windows.
+        vec3 tint = mix(vec3(1.0,0.47,0.16), vec3(0.32,0.62,1.0), step(0.47, r.y));
+        lc = mix(max(mix(vec3(lum), lc, 1.45), 0.0), tint * (0.46 + 0.47 * lum), 0.57);
         float rad = cell * mix(0.5, 0.1, focus) * (0.55 + 0.6 * r.y);
         float d = length(g - centre) * cell;
         float disc = 1.0 - smoothstep(rad * 0.82, rad, d);
         float rim = smoothstep(rad * 0.5, rad * 0.95, d) * disc;
         float bright = (0.2 + 1.5 * pow(lum, 0.9)) * mix(0.45, 1.5, focus) * (0.88 + 0.12 * sin(uTime * (0.2 + 0.4 * r.y) + r.x * 40.0));
-        col += lc * bright * uLights * (disc * 0.75 + rim * 0.3);
+        float height = 1.0 - smoothstep(roof - 0.06, roof + 0.045, centre.y * cell);
+        col += lc * bright * uLights * (disc * 0.67 + rim * 0.33) * height;
       }
     }
     return col;
@@ -119,7 +131,7 @@ const fragmentShader = /* glsl */ `
     float clear = max(max(cover, trail), writ);
     // Beyond the glass; through a drop, a sharper, brighter city, turned over (a drop gathers light).
     vec3 behind = city(q * pow(uZoom, -0.25), uFocus);
-    vec3 fogC = texture2D(uCover, q * 0.55 + 0.5, 7.0).rgb * 0.45 + vec3(0.13, 0.13, 0.14) + behind * 0.22;
+    vec3 fogC = texture2D(uCover, q * 0.55 + 0.5, 7.0).rgb * 0.105 + vec3(0.056, 0.087, 0.145) + behind * 0.25;
     // (Each only where it shows: the city is the costly part.)
     vec3 inDrop = cover > 0.004 ? city(q * pow(uZoom, -0.25) - refr * 0.06, min(1.0, uFocus + 0.55)) * 1.8 + fogC * 0.3 : behind;
     // Through the wiped words the night shows dark, its lights sharp and small: they read against the milky fog.
@@ -129,7 +141,7 @@ const fragmentShader = /* glsl */ `
     float fog = uFog * (1.0 - clear) * (0.86 + 0.14 * n2(p * 5.0 + uTime * 0.01));
     col = mix(col, fogC, fog);
     // A drop: a glint up on one side, its lower rim dark; the wiped strokes keep a faint wet edge.
-    col += cover * (1.0 - smoothstep(0.0, 0.35, length(refr - vec2(-0.3, 0.38)))) * 0.35;
+    col += cover * (1.0 - smoothstep(0.0, 0.32, length(refr - vec2(-0.3, 0.38)))) * 0.22;
     col *= 1.0 - cover * smoothstep(0.6, 1.0, length(refr)) * step(refr.y, 0.0) * 0.35;
     col += fogC * 0.18 * smoothstep(0.05, 0.3, writ) * (1.0 - smoothstep(0.3, 0.7, writ)) * uFog;
     gl_FragColor = vec4(col, 1.0);
@@ -191,7 +203,7 @@ export class RainScene implements MvScene {
     const { t, music, shot } = ctx;
     const u = this.material.uniforms;
     const random = rng(shot.seed);
-    const k = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start));
+    const k = music.visual.progress(t, shot.start, shot.end);
     const loud = shot.section.label === 'chorus' || shot.section.label === 'drop';
     u.uTime.value = t;
     u.uDrift.value = (random() < 0.5 ? -1 : 1) * t * 0.004;
@@ -199,7 +211,7 @@ export class RainScene implements MvScene {
     const hit = Math.min(1.2, Accents.of(music).sum(t, 1.2, age => punch(age, 0.28, 0.05)));
     u.uZoom.value = (shot.variant === 'close' ? 1.65 : 1) * (1 + 0.012 * hit);
     u.uFocus.value = shot.variant === 'clear' ? lerp(0.05, 0.75, smooth((k - 0.15) / 0.7)) : 0.04;
-    u.uFog.value = (loud ? 0.6 : 0.72) * (shot.variant === 'clear' ? lerp(1, 0.75, smooth(k)) : 1);
+    u.uFog.value = (loud ? 0.45 : 0.56) * (shot.variant === 'clear' ? lerp(1, 0.65, smooth(k)) : 1);
     u.uRain.value = 0.55 + 0.45 * shot.section.energy;
     u.uLights.value = (loud ? 1.15 : 0.95) + 0.15 * music.env('mid', t) + 0.3 * hit;
     // The running drops: the latest few that are still on the pane.
@@ -215,7 +227,7 @@ export class RainScene implements MvScene {
       sl[i].set(s.x, s.t0 + 0.4, s.speed, s.size * smooth(age / 0.4));
       sy[i].set(s.y0, head, 0, 0);
     }
-    ctx.fx.bloom = 0.35;
+    ctx.fx.bloom = 0.19;
     ctx.fx.vignette = 0.5;
     ctx.fx.grain = 0.05;
     // (Laid out as if the pane were taller: the strokes come out bigger than the poem type, as a finger writes; the

@@ -57,8 +57,14 @@ const fragmentShader = /* glsl */ `
     float wire = max(max(e.x, e.y), e.z);
     float fresh = max(max(e.x * vNew.x, e.y * vNew.y), e.z * vNew.z);
     vec3 cover = texture2D(uCover, vLocal.xy * 0.4 + 0.5).rgb;
-    vec3 col = cover * (0.1 + 0.2 * facing + 0.2 * vLoud * vLoud) + uTint * fres * 0.7;
-    col += mix(uEdge, uGlowCol, vLoud) * wire * (0.45 + 0.4 * facing) * (0.55 + 0.7 * vLoud) + uGlowCol * fresh * uGlow * 2.0;
+    // When the triangles shrink below a pixel, preserve the surface under the wire.
+    float coverage = 1.0 / (1.0 + 1.8 * max(max(fw.x, fw.y), fw.z));
+    float key = smoothstep(-0.32, 0.86, dot(n, normalize(vec3(-.65, .84, .45))));
+    float terminator = exp(-abs(n.y + .32 * n.x - vLoud * .46) * 16.);
+    vec3 metal = mix(vec3(.012, .067, .162), uTint, .12);
+    vec3 col = cover * (.02 + .14 * key) + metal * (.045 + .45 * key) + uTint * fres * .18;
+    col += mix(metal, uEdge, key * .48) * wire * coverage * (.16 + .36 * vLoud);
+    col += uGlowCol * fresh * uGlow * coverage * .78 + uEdge * terminator * (.03 + .57 * vLoud);
     gl_FragColor = vec4(col, 1.0);
   }`;
 
@@ -189,7 +195,7 @@ export class SubdivideScene implements MvScene {
   resize(aspect: number): void {
     this.camera.aspect = aspect;
     // (A portrait frame: the ball across it, so the words round it stay in.)
-    this.camera.fov = fitFov(40, aspect);
+    this.camera.fov = fitFov(40, aspect, 1.14);
     this.camera.updateProjectionMatrix();
   }
 
@@ -210,8 +216,8 @@ export class SubdivideScene implements MvScene {
 
   update(ctx: FrameCtx): void {
     const { t, music, shot } = ctx;
-    const len = Math.max(0.2, shot.end - shot.start), k = clamp01(ctx.shotT / len);
-    const beat = 60 / Math.max(40, music.at(t).bpm), step = this.soft ? 1 : 0.5;
+    const k = music.visual.progress(t, shot.start, shot.end);
+    const beat = music.visual.beatDuration(t), step = this.soft ? 1 : 0.5;
     // The splits land on the song's hits: each on the first hit at least 0.6 of a step (half a beat, a beat in ballads)
     // after the last, or a step after it where none comes within one and a half (a quiet stretch splits on time).
     // (They used to fall every half beat of the grid, drum or no drum.)
@@ -254,11 +260,17 @@ export class SubdivideScene implements MvScene {
     this.labels.forEach((m, i) => {
       m.visible = i === level;
       if (!m.visible) return;
-      m.position.set(-1.35, -1.2, 0.4).applyQuaternion(cam.quaternion);
+      const halfH = (cam.position.length() - .4) * Math.tan(cam.fov * Math.PI / 360);
+      const halfW = halfH * ctx.aspect;
+      m.scale.setScalar(Math.min(1, 1.8 * halfW / m.userData.width));
+      // Keep the caption above the foreground waveform on a tall screen.
+      const y = ctx.aspect < .78 ? -.65 : -.915;
+      if (ctx.aspect >= .78) m.scale.multiplyScalar(.77);
+      m.position.set(-.88 * halfW + m.userData.width * m.scale.x / 2, y * halfH, .4).applyQuaternion(cam.quaternion);
       m.quaternion.copy(cam.quaternion);
       m.material.color.copy(this.init.palette.paper).multiplyScalar(0.8 + 0.6 * u.uGlow.value);
     });
-    ctx.fx.bloom = 0.45 + 0.25 * u.uGlow.value;
+    ctx.fx.bloom = 0.25 + 0.13 * u.uGlow.value;
     ctx.fx.vignette = 0.5;
     // The band turns with the ball; the camera's angle round it at a time, in the band's frame then.
     this.orbit.group.rotation.copy(this.mesh.rotation);

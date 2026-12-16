@@ -63,6 +63,11 @@ const fragmentShader = /* glsl */ `
     col /= 1.0 + 0.25 * max(col.r, max(col.g, col.b));
     col = mix(uInk * 0.5 + col * 0.06, col * (1.0 + 0.8 * rise), fill);
     col += (uPaper * 0.5 + uGlow * 0.5) * rim * (0.35 + 2.5 * rise);
+    // The outer petal gets a narrow moving enamel edge from the same delayed note.
+    float enamel = (1. - smoothstep(.02,.12,abs(band - .5))) * fill;
+    float flute = pow(max(0., sin(3.14159265 * la / seg)), 6.);
+    col += mix(uGlow,uPaper,flute) * flute * enamel * (.14 + .86*rise) * uSpec;
+    col *= 1. - .24 * smoothstep(.56, 1.38, r) * (1. - flute);
     // Under the words the pattern goes quiet: dark glass, and no hairlines (bright enough to bloom back through).
     vec2 q = vP * vec2(uAspect, 1.0);
     float qr = length(q), qa = atan(q.y, q.x), quiet = 0.0;
@@ -162,12 +167,12 @@ export class Kaleido implements MvScene {
     u.uSeg.value = seg;
     u.uSpiral.value = shot.variant === 'spiral' ? 1 : 0;
     if (soft) {
-      u.uRot.value = t * 0.05;
-      u.uZoom.value = t * 0.06;
+      u.uRot.value = music.visual.seconds(t) * 0.05;
+      u.uZoom.value = music.visual.seconds(t) * 0.06;
     } else {
       // Hold, then snap half a segment on every strong hit.
       u.uRot.value = (Math.PI / seg) * this.snaps(t);
-      u.uZoom.value = info.pos * 0.3 + kick * 0.08;
+      u.uZoom.value = music.visual.position(t) * 0.3 + kick * 0.08;
     }
     u.uKick.value = kick;
     // The spectrum's past in the rings: pulse zooms 0.3 a beat, so a ring is a beat older every 0.3 out; the ballad's
@@ -175,7 +180,7 @@ export class Kaleido implements MvScene {
     const now = t * COLS;
     this.ring.sync(Math.floor(now) - RING + 4, Math.floor(now) + 1);
     u.uNow.value = now;
-    u.uSecPerZ.value = soft ? 1.6 : 60 / Math.max(60, info.bpm) / 0.3;
+    u.uSecPerZ.value = soft ? 1.6 : music.visual.beatDuration(t) / 0.3;
     if (this.init.stereo) u.uSpec.value = soft ? 0.7 : 1;
     u.uLines.value = (soft ? 0.35 : 0.55) + kick * 0.4;
     ctx.fx.bloom = (soft ? 0.4 : 0.45) + kick * 0.3;

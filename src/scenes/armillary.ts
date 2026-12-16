@@ -22,11 +22,17 @@ import { Armillary } from '../sigil/armillary.ts';
 
 const bgVertex = /* glsl */ `varying vec2 vP; void main() { vP = position.xy; gl_Position = vec4(position.xy, 0.9999, 1.0); }`;
 const bgFragment = /* glsl */ `
-  uniform float uAspect, uGlow; uniform vec3 uInk, uTint;
+  uniform float uAspect, uGlow, uPhase; uniform vec3 uInk, uTint;
   varying vec2 vP;
   void main() {
     float q = length(vP * vec2(uAspect, 1.0)) * 0.5;
-    gl_FragColor = vec4(uInk + uTint * uGlow * 0.22 * exp(-q * q * 7.0), 1.0);
+    vec2 uv = vP * vec2(uAspect, 1.);
+    float angle = atan(uv.y, uv.x) + uPhase;
+    float ticks = smoothstep(.925,.998,cos(angle * 96.));
+    float ring = exp(-abs(q-.41)*225.) + exp(-abs(q-.45)*108.)*ticks;
+    float sweep = pow(max(0.,cos(angle*3.)),6.);
+    vec3 corona = uTint * uGlow * (.19*exp(-q*q*7.) + ring * (.08 + .48*sweep));
+    gl_FragColor = vec4(uInk + corona, 1.);
   }`;
 
 /** The armillary's size on its plate (its outer ring's radius). */
@@ -52,12 +58,12 @@ export class ArmillaryScene implements MvScene {
   private resolution = new THREE.Vector2(1920, 1080);
   private pixelRatio = 1;
 
-  constructor(init: SceneInit) {
+  constructor(private init: SceneInit) {
     const { palette } = init;
     this.scene.background = palette.ink.clone();
     this.bg = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
       vertexShader: bgVertex, fragmentShader: bgFragment, depthTest: false, depthWrite: false,
-      uniforms: { uAspect: { value: 16 / 9 }, uGlow: { value: 1 }, uInk: { value: palette.ink.clone() }, uTint: { value: palette.signal.clone() } },
+      uniforms: { uAspect: { value: 16 / 9 }, uPhase: { value: 0 }, uGlow: { value: 1 }, uInk: { value: palette.ink.clone() }, uTint: { value: palette.signal.clone() } },
     }));
     this.bg.frustumCulled = false;
     this.bg.renderOrder = -10;
@@ -82,7 +88,7 @@ export class ArmillaryScene implements MvScene {
 
   /** The camera at the song's end: settling in, then drawing slowly closer as the rings close up. Returns the fov. */
   private gatherEye(t: number, shot: Shot, out: THREE.Vector3): number {
-    const k = clamp01((t - shot.start) / Math.max(0.2, shot.end - shot.start));
+    const k = this.init.music.visual.progress(t, shot.start, shot.end);
     const side = rng(shot.seed)() < 0.5 ? -1 : 1;
     const d = lerp(5.2, 3.9, snap(k)) - 0.9 * smooth((k - 0.4) / 0.6);
     out.set(Math.sin(0.3 * side) * d, 0.35, Math.cos(0.3 * side) * d);
@@ -99,8 +105,8 @@ export class ArmillaryScene implements MvScene {
    * looking at the core. Returns the field of view.
    */
   private orbitEye(t: number, shot: Shot, music: Music, out: THREE.Vector3, look = this.lookAt, tunnel = this.tunnel): number {
-    const beat = 60 / Math.max(40, music.at(shot.end - 0.01).bpm);
-    const B = Math.max(1, (shot.end - shot.start) / beat), bb = Math.max(0, (shot.end - t) / beat), u = clamp01(1 - bb / B);
+    const end = music.visual.position(shot.end);
+    const B = Math.max(1, end - music.visual.position(shot.start)), bb = Math.max(0, end - music.visual.position(t)), u = clamp01(1 - bb / B);
     const side = rng(shot.seed)() < 0.5 ? -1 : 1;
     // Eases in and keeps moving: a(2 − a)·a starts still and ends at full speed.
     const onward = (a: number) => { const x = clamp01(a); return x * x * (2 - x); };
@@ -117,34 +123,34 @@ export class ArmillaryScene implements MvScene {
 
   update(ctx: FrameCtx): void {
     const { t, music, shot } = ctx;
-    const len = Math.max(0.2, shot.end - shot.start), k = clamp01(ctx.shotT / len);
+    const k = music.visual.progress(t, shot.start, shot.end);
     const info = music.at(t);
     const kick = music.pulse('kick', t, 0.12);
     const cam = this.camera, arm = this.arm, n = arm.ringCount;
-    const beat = 60 / Math.max(40, info.bpm), B = len / beat;
+    const pos = music.visual.position(t), start = music.visual.position(shot.start), B = music.visual.position(shot.end) - start;
     let glow: number, push = 0;
     if (shot.variant === 'gather') {
       cam.fov = this.gatherEye(t, shot, cam.position);
       cam.lookAt(0, 0, 0);
       // Each ring lands on the next one in on a beat, the first a little before the middle of the shot.
-      const bs = ctx.shotT / beat;
+      const bs = pos - start;
       const m0 = Math.round(B * 0.45), gap = Math.max(1, Math.round((B * 0.3) / n));
       let merge = 0;
       for (let j = 0; j < n; j++) merge += smooth((bs - (m0 + j * gap - 0.75)) / 0.75);
-      arm.set({ turn: 0.2 * t, beat: info.pos, bar: 0, whirl: 0, open: clamp01(bs / info.meter), align: 0, recede: 0, merge, pulse: 0.5 * kick,
+      arm.set({ turn: 0.1 * pos, beat: pos, bar: 0, whirl: 0, open: clamp01(bs / info.meter), align: 0, recede: 0, merge, pulse: 0.5 * kick,
         alpha: smooth(k / 0.08) * (1 - 0.8 * smooth((k - 0.88) / 0.12)) });
       glow = 0.6 + 0.5 * (merge / n);
     } else {
       cam.fov = this.orbitEye(t, shot, music, cam.position);
       cam.lookAt(this.lookAt);
-      const bb = Math.max(0, (shot.end - t) / beat);
+      const bb = Math.max(0, start + B - pos);
       push = clamp01((1.25 - bb) / 1.25);
       // Stepping back on the eighth notes from two and a half beats before the drop.
       const gap = Math.max(0.25, Math.round((1.5 / Math.max(1, n - 1)) * 4) / 4);
       let recede = 0;
       for (let j = 0; j < n - 1; j++) recede += snap((2.5 - bb - j * gap) / 0.4);
       this.toward.copy(this.tunnel).multiplyScalar(10);
-      arm.set({ turn: shot.start * 0.3 + ctx.shotT * 0.3, beat: info.pos, bar: info.barPhase, whirl: 2.4 * Math.pow(smooth((B - bb) / Math.max(1, B - 2.5)), 2),
+      arm.set({ turn: pos * 0.15, beat: pos, bar: info.barPhase, whirl: 2.4 * Math.pow(smooth((B - bb) / Math.max(1, B - 2.5)), 2),
         open: 1, align: smooth((4 - bb) / 1.5), recede, merge: 0, pulse: 0.5 * kick, alpha: 1 }, this.toward);
       glow = 0.8 + 0.5 * k + 0.4 * push;
     }
@@ -152,6 +158,7 @@ export class ArmillaryScene implements MvScene {
     cam.fov = fitFov(cam.fov, ctx.aspect);
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
+    this.bg.material.uniforms.uPhase.value = .068 * pos;
     this.bg.material.uniforms.uGlow.value = glow * (0.7 + 0.4 * kick);
     const L = this.lines;
     L.clear();

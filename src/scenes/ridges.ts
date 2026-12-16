@@ -232,7 +232,7 @@ export class Ridges implements MvScene {
 
   /** The ink camera: low over the near ranges, looking out across them, moving slowly sideways like a scroll. */
   private hillPose(shot: Shot, t: number, eye: THREE.Vector3, target: THREE.Vector3): void {
-    const k = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start)), e = inOutCubic(k);
+    const k = this.init.music.visual.progress(t, shot.start, shot.end), e = inOutCubic(k);
     const side = rng(shot.seed)() < 0.5 ? -1 : 1;
     if (shot.variant === 'low') {
       const x = side * lerp(1.6, -1.6, e);
@@ -303,7 +303,7 @@ export class Ridges implements MvScene {
     const energy = shot.section.energy;
     const rms = music.env('rms', t);
     const random = rng(shot.seed);
-    const k = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start));
+    const k = this.init.music.visual.progress(t, shot.start, shot.end);
     // The kick wave: from the front row to the back in half a second.
     const ki = lastIndex(this.kicks, t), kAge = ki >= 0 ? t - this.kicks[ki] : 99;
     const wave = soft ? -1 : kAge / 0.5, waveA = soft ? 0 : Math.pow(0.5, kAge / 0.3);
@@ -314,24 +314,25 @@ export class Ridges implements MvScene {
     for (let j = 0; j < ROWS; j++) {
       const f = j / (ROWS - 1), z = -f * DEPTH, base = f * 0.25;
       const w = waveA * Math.exp(-Math.pow((f - wave) * 7, 2));
-      const bright = (0.35 + 0.65 * (1 - f)) * (soft ? 0.7 : 1);
+      const bright = (.18 + .82 * (1 - f * f)) * (soft ? .76 : 1);
       for (let i = 0; i < COLS; i++) {
         const u = i / (COLS - 1), x = (u - 0.5) * WIDTH;
         // Peaks in the middle, flat at the edges, as on the record; a living shimmer on top.
         const win = Math.exp(-Math.pow((u - 0.5) * 3.2, 2));
         const shimmer = Math.sin(u * 37 + t * 2.3 + j * 1.7) * Math.sin(u * 13 - t * 1.1 + j) * 0.06;
-        const h = (this.profile[j * COLS + i] * amp + shimmer) * win * (1 + w * 1.6) + base;
+        const h = (this.profile[j * COLS + i] * amp + shimmer) * win * (1 + w * 1.6) + base
+          + f * f * (.34 + .21 * energy) * (1 + Math.sin(u * 8.2 + .65 * f + .08 * t));
         this.ys[i] = h;
         const o = (j * COLS + i) * 6;
         this.fillPos[o] = x; this.fillPos[o + 1] = h; this.fillPos[o + 2] = z;
         this.fillPos[o + 3] = x; this.fillPos[o + 4] = FLOOR; this.fillPos[o + 5] = z;
       }
       // Near ridges paper, far ones the accent; the ones the kick wave lifts, the signal colour.
-      this.tint.copy(paper).lerp(palette.accent, f * 0.75).lerp(sig, clamp01(w * 3));
+      this.tint.copy(paper).lerp(palette.accent, f * .94).lerp(sig, clamp01(w * 3 + (j % 8 ? 0 : .45)));
       const c = this.tint, I = bright * (1 + w * 2.5);
       for (let i = 0; i + 1 < COLS; i++) {
         const x0 = ((i / (COLS - 1)) - 0.5) * WIDTH, x1 = (((i + 1) / (COLS - 1)) - 0.5) * WIDTH;
-        L.seg(x0, this.ys[i], z, x1, this.ys[i + 1], z, j < 4 ? 1.6 : 1.1, c.r * I, c.g * I, c.b * I);
+        L.seg(x0, this.ys[i], z, x1, this.ys[i + 1], z, j < 4 ? 1.6 : j % 8 ? 1 : 1.85, c.r * I, c.g * I, c.b * I);
       }
     }
     this.fill.geometry.attributes.position.needsUpdate = true;

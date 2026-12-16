@@ -6,7 +6,7 @@
 // covers them where its cut-out reaches, and the camera's moves slide them against the paper.
 import * as THREE from 'three';
 import type { FrameCtx, MvScene, SceneInit } from './types.ts';
-import { clamp01, inOutCubic, lerp, narrowness, punch, rng, smooth } from './types.ts';
+import { clamp01, fitFov, inOutCubic, lerp, narrowness, punch, rng, smooth } from './types.ts';
 import { Accents } from './hits.ts';
 import { LyricRig } from './lyricRig.ts';
 import { voiceFaces } from './lyricBlock.ts';
@@ -150,7 +150,10 @@ const sheetFragment = /* glsl */ `
     float gy = texture2D(uMask, vUv + vec2(0.0, uTexel)).r - texture2D(uMask, vUv - vec2(0.0, uTexel)).r;
     float edge = clamp(length(vec2(gx, gy)) * 1.6, 0.0, 1.0);
     col = mix(col, uFog, uShade);
-    col += uRim * edge * uRimGain;
+    // A bevel facing the key light catches it; the other edge falls into the paper's own shadow.
+    float key = dot(vec2(gx, gy), vec2(0.64, -0.77));
+    col *= 1.0 - 0.23 * max(-key, 0.0);
+    col += uRim * edge * (0.16 + 0.84 * max(key, 0.0)) * uRimGain;
     gl_FragColor = vec4(col, a);
   }`;
 
@@ -288,7 +291,7 @@ export class Diorama implements MvScene {
 
   update(ctx: FrameCtx): void {
     const { t, music, shot } = ctx;
-    const k = clamp01(ctx.shotT / Math.max(0.5, shot.end - shot.start));
+    const k = music.visual.progress(t, shot.start, shot.end);
     const e = inOutCubic(k);
     const random = rng(shot.seed);
     const side = random() < 0.5 ? -1 : 1;
@@ -328,7 +331,7 @@ export class Diorama implements MvScene {
     cam.position.x += Math.sin(t * 0.37) * 0.08;
     cam.position.y += Math.sin(t * 0.29 + 1) * 0.06;
     // (The lens leans in a touch on the hits too: on a light cover the sheets' rims hardly show.)
-    cam.fov = fov - 1.2 * Math.min(1.2, Accents.of(music).sum(t, 1.5, age => punch(age, 0.32, 0.05)));
+    cam.fov = fitFov(fov - 1.2 * Math.min(1.2, Accents.of(music).sum(t, 1.5, age => punch(age, 0.32, 0.05))), cam.aspect);
     cam.updateProjectionMatrix();
     cam.up.set(0, 1, 0);
     cam.lookAt(target);
@@ -339,14 +342,15 @@ export class Diorama implements MvScene {
     const spread = 1 + rms * 0.12 + 0.2 * hit;
     this.sheets.forEach((sheet, r) => {
       sheet.position.z = -(LAYERS - 1 - r) * GAP * spread;
-      sheet.material.uniforms.uRimGain.value = this.init.palette.light ? 0.25 + rms * 0.2 + 0.1 * hit : 0.7 + rms * 0.9 + vocalWarmth + 0.45 * hit;
+      const fine = this.init.palette.graphic ? 1 : 0.48;
+      sheet.material.uniforms.uRimGain.value = fine * (this.init.palette.light ? 0.22 + rms * 0.17 + 0.08 * hit : 0.21 + rms * 0.25 + 0.24 * vocalWarmth + 0.14 * hit);
     });
     this.shadows.forEach((s, i) => { s.position.z = -(LAYERS - 1 - (i + 1)) * GAP * spread - GAP * 0.5 * spread; });
-    (this.glow.material.uniforms.uGain as { value: number }).value = this.init.palette.light ? 0.06 : 0.35 + rms * 0.5 + shot.section.energy * 0.2;
+    this.glow.material.uniforms.uGain.value = this.init.palette.light ? 0.06 : 0.105 + rms * 0.14 + shot.section.energy * 0.08;
     this.dust.material.uniforms.uTime.value = t;
-    this.dust.material.uniforms.uGlow.value = this.init.palette.light ? 0.25 : 0.35 + rms * 0.6;
+    this.dust.material.uniforms.uGlow.value = this.init.palette.light ? 0.16 : 0.12 + rms * 0.16;
 
-    ctx.fx.bloom = this.init.palette.light ? 0.1 : 0.45 + rms * 0.25;
+    ctx.fx.bloom = this.init.palette.light ? 0.1 : 0.15 + rms * 0.10;
     ctx.fx.fade = Math.max(ctx.fx.fade, shot.variant === 'pullback' ? 0.8 * smooth(ctx.music.endingProgress(t) * 1.6 - 0.6) : 0);
     this.rig.onLight = this.init.palette.light;
     this.rig.update(cam, ctx.lyrics, t, ctx.aspect, rms);

@@ -19,7 +19,7 @@ const discFragment = /* glsl */ `
   void main() {
     float r = length(vUv - 0.5) * 2.0;
     if (r > 1.0) discard;
-    gl_FragColor = vec4(texture2D(uCover, vUv).rgb * (0.9 + uGlow), smoothstep(1.0, 0.97, r));
+    gl_FragColor = vec4(texture2D(uCover, vUv).rgb * (0.9 + uGlow), 1.0 - smoothstep(.97, 1., r));
   }`;
 
 export class Rings implements MvScene {
@@ -98,7 +98,7 @@ export class Rings implements MvScene {
     const kick = soft ? 0 : music.pulse('kick', t, 0.12);
     const hat = music.pulse('hat', t, 0.06);
     const random = rng(shot.seed);
-    const k = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start));
+    const k = music.visual.progress(t, shot.start, shot.end);
     const L = this.lines;
     L.clear();
     const beatI = Math.floor(info.pos), ph = info.pos - beatI;
@@ -120,7 +120,14 @@ export class Rings implements MvScene {
       for (let s = 0; s < n; s++) {
         const m = Math.abs(((s + 0.5) / n) * 2 - 1); // 0 at one side of the ring, 1 at the other, mirrored
         const v = lv[Math.min(NB - 1, Math.floor(b0 + m * (bw - 1)))];
-        this.arc(r + v * 0.14, z, turn + s * step, turn + s * step + step * fill, (ring === 0 ? 2.2 : 1.2) * (0.7 + 1.6 * v), rgb, I * (0.3 + 2.2 * v * v));
+        this.arc(r + v * 0.14, z, turn + s * step, turn + s * step + step * fill, (ring % 4 === 0 ? 3 : 1.35) * (.83 + 1.65 * v), rgb, I * (.54 + 1.6 * v * v));
+        // A radial bank of moving needles between the counter-rotating tracks.
+        if (v > .06 && ring % 2 === 0) {
+          const a = turn + (s + fill) * step, x = Math.cos(a), y = Math.sin(a);
+          const start = r + .14 * v, end = start + .04 + .39 * v * v;
+          const q = (.4 + v) * I;
+          L.seg(x * start, y * start, z, x * end, y * end, z + .2 * v, 1.7, rgb[0] * q, rgb[1] * q, rgb[2] * q);
+        }
       }
     }
     // Sequencer: 16 steps round the outside; the current step and the downbeats glow.

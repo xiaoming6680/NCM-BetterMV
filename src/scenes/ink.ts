@@ -10,7 +10,7 @@ import type { FrameCtx, MvScene, SceneInit } from './types.ts';
 import { clamp01, inOutCubic, lerp, punch, rng, smooth } from './types.ts';
 import { Accents } from './hits.ts';
 import { LyricLayer } from './lyricSpace.ts';
-import { textTexture } from '../render/text.ts';
+import { lyricTexture as textTexture } from '../render/text.ts';
 
 /** The 墨 style's rice paper: the palette's paper warmed a touch (every plate drawn on paper in that style uses it). */
 export const ricePaper = (palette: { paper: THREE.Color }) => palette.paper.clone().lerp(new THREE.Color(0.93, 0.86, 0.72), 0.45);
@@ -54,8 +54,11 @@ const fragmentShader = /* glsl */ `
     tone *= 0.9 + 0.2 * grain;
     // The ink arrives: it spreads out from uSpread as uReveal grows, along noisy fronts.
     float front = length(q - uSpread) * 1.3 + (fbm(q * 6.0 + 7.3) - 0.5) * 0.35;
-    float wet = smoothstep(uReveal, uReveal - 0.12, front);
-    tone *= wet;
+    float wet = 1. - smoothstep(uReveal - .12, uReveal, front);
+    // Water pushes pigment to the ragged rim of each wet stroke.
+    float pool = smoothstep(.0,.46,wet) * (1. - smoothstep(.46,1.,wet));
+    float edge = min(1., length(vec2(dFdx(tone),dFdy(tone))) * 6.);
+    tone = min(1., tone * wet * (.9 + .18 * grain) + .32 * tone * pool + .16 * edge * wet);
     // The words: dark type with a pale glow, read through the same wandering offset so they bleed like the ink.
     vec4 lw = lyricAt(cuv + w * 0.005);
     float lwl = dot(lw.rgb, vec3(0.2126, 0.7152, 0.0722));
@@ -70,7 +73,7 @@ const fragmentShader = /* glsl */ `
     col = mix(col, uInk, glyph * (0.86 + 0.12 * grain));
     // Mist rising through the painting.
     float fog = fbm(vec2(q.x * 2.2 + uTime * 0.03, q.y * 3.0 - uTime * 0.05)) * uMist;
-    col = mix(col, uPaper, clamp(fog * (0.6 - q.y), 0.0, 0.85));
+    col = mix(col, uPaper, clamp(fog * (.6 - q.y), .0, .78) * (1. - glyph));
     gl_FragColor = vec4(col, 1.0);
   }`;
 
@@ -146,8 +149,8 @@ export class Ink implements MvScene {
     const { t, music, shot } = ctx;
     const u = this.quad.material.uniforms;
     const random = rng(shot.seed);
-    const since = t - shot.start, len = Math.max(0.5, shot.end - shot.start);
-    const k = clamp01(since / len), e = inOutCubic(k);
+    const since = t - shot.start;
+    const k = music.visual.progress(t, shot.start, shot.end), e = inOutCubic(k);
     const info = music.at(t);
     u.uTime.value = t;
     // The ink deepens on each hit and the view leans in a touch, falling back within a beat (it used to breathe on
@@ -185,7 +188,7 @@ export class Ink implements MvScene {
     const cx = 0.5 + (x0 + end.x) / 2, cy = 0.5 + (y0 + end.y) / 2;
     (u.uLyricRect.value as THREE.Vector4).set(cx, cy, rw, rh);
     this.layer.rig.place = (root, st) => {
-      const zl = this.view(shot.variant, inOutCubic(clamp01((Math.max(st.line.start, shot.start) - shot.start) / len)), sx, at);
+      const zl = this.view(shot.variant, inOutCubic(music.visual.progress(st.line.start, shot.start, shot.end)), sx, at);
       root.position.set(0.5 + at.x - cx + sx * 0.3 * (this.res.x / long / zl), 0.5 + at.y - cy + 0.04 * h, -10);
     };
     // (Set a little larger than the view's own type: brush-written, it should hold its own against the painting.)

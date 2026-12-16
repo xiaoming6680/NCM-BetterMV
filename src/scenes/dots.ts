@@ -67,7 +67,7 @@ void main() {
   // A rounded square LED, its light spilling a little round it when lit.
   vec2 q = abs(gl_PointCoord - 0.5);
   float box = max(q.x, q.y) * 0.6 + length(q) * 0.4;
-  float a = smoothstep(0.42, 0.34, box) + vLit * 0.35 * smoothstep(0.5, 0.3, length(q));
+  float a = (1. - smoothstep(.31,.425,box)) + vLit * .25 * (1. - smoothstep(.25,.5,length(q)));
   if (a < 0.01) discard;
   gl_FragColor = vec4(vCol * a, 1.0);
 }`;
@@ -369,10 +369,17 @@ export class DotMatrix implements MvScene {
           let lv = 0;
           for (let k = 0; k <= 12; k++) lv = Math.max(lv, this.spec.column(c0 - k)[b] - (k / COLS) * 2);
           // (Measured from well up the range: a loud passage sits near 0.7 in every band and filled the screen white.)
-          const h = clamp01((lv - 0.4) / 0.6) * GY * 0.42;
+          const h = Math.pow(clamp01((lv - .24) / .76), 1.42) * GY * .43;
           const x = Math.round(b * w) + 0.5, bw = Math.max(1, w - 1.5);
           g.fillStyle = (b % 2 ? ACC_INK : SIG_INK) + '0.6)';
           g.fillRect(x, GY / 2 - h, bw, h * 2);
+          // A slower peak hold, computed from past columns so scrubbing leaves no history.
+          let peak = lv;
+          for (let k = 2; k <= 24; k += 2) peak = Math.max(peak, this.spec.column(c0 - k)[b] - .4 * k / COLS);
+          const cap = Math.pow(clamp01((peak - .24) / .76), 1.42) * GY * .43 + 2;
+          g.fillStyle = ACC_INK + '0.72)';
+          g.fillRect(x, GY / 2 - cap, bw, 1);
+          g.fillRect(x, GY / 2 + cap, bw, 1);
           // The tips in paper.
           g.fillStyle = PAPER_INK + '0.9)';
           g.fillRect(x, GY / 2 - h - 1, bw, 1);
@@ -428,8 +435,11 @@ export class DotMatrix implements MvScene {
     g.textBaseline = 'middle';
     g.textAlign = 'center';
     g.fillStyle = PAPER_INK + (0.8 * (1 - st.exit)).toFixed(2) + ')';
-    const lineH = px * 1.1, band = Math.ceil(px + (rows.length - 1) * lineH) + 3;
-    rows.forEach((row, r) => g.fillText(row, GX / 2, GY - px * 0.62 - (rows.length - 1 - r) * lineH));
+    // Keep the pixel grid still. Only the ticker shifts inside its reserved strip.
+    const drift = ctx.lyrics.motion(st);
+    const lineH = px * 1.1, band = Math.min(GY, Math.ceil(px * 1.5 + (rows.length - 1) * lineH) + 3);
+    const y = GY - px * (.74 + 2.7*drift.y + .24*drift.lift);
+    rows.forEach((row, r) => g.fillText(row, GX / 2, y - (rows.length - 1 - r) * lineH));
     const data = g.getImageData(0, GY - band, GX, band).data;
     for (let y = 0; y < band; y++) for (let x = 0; x < GX; x++) {
       const a = data[(y * GX + x) * 4 + 3] / 255, o = (band - 1 - y) * GX + x;
@@ -441,7 +451,7 @@ export class DotMatrix implements MvScene {
   private pose(t: number, shot: Shot, aspect: number): void {
     const random = rng(shot.seed);
     const side = random() < 0.5 ? -1 : 1;
-    const k = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start));
+    const k = this.init.music.visual.progress(t, shot.start, shot.end);
     const cam = this.camera;
     // Far enough that the screen fills the frame (its own shape), pushing in a little over the shot.
     const W = this.grid.gx * PITCH, H = this.grid.gy * PITCH, half = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
@@ -489,7 +499,7 @@ export class DotMatrix implements MvScene {
     const i = lastIndex(this.hits.times, t);
     const kick = i >= 0 ? this.hits.strength[i] * punch(t - this.hits.times[i], 0.14) * (this.soft ? 0.5 : 1) : 0;
     for (let o = 0; o < n; o++) {
-      G.data[o * 4] = Math.round(255 * clamp01(lum[o] * (0.88 + 0.22 * kick)));
+      G.data[o * 4] = Math.round(255 * clamp01(lum[o] * (0.81 + 0.25 * kick)));
       G.data[o * 4 + 1] = col[o] * 127;
       G.data[o * 4 + 3] = 255;
     }

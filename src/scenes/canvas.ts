@@ -152,7 +152,7 @@ function* planning(music: Music, lines: LyricLine[], sal: Float32Array, seed: nu
   const firstLanding = Math.max(0.25, music.downbeats.length && music.downbeats[0] < 4 ? music.downbeats[0] : 0.25);
   let flight: { lift: Lift; fx: number; fz: number; tx: number; tz: number; h: number } | null = null;
   const m1 = random() * 6.28, m2 = random() * 6.28;
-  const speed = (t: number, level: number) => (soft ? 14 : 20) * THREE.MathUtils.clamp(music.visual.bpm(t) / 120, 0.8, 1.3) * (0.7 + 0.55 * level);
+  const speed = (t: number, level: number) => (soft ? 14 : 20) * (music.visual.bpm(t) / 120) * (0.7 + 0.55 * level);
   // How wide the brush has to be for the song to cover about four fifths of the canvas: the length it will paint,
   // estimated up front (the stroke's course doesn't change it), against the widths it would use.
   let along = 0, widths = 0, steps = 0, level = 0;
@@ -505,7 +505,10 @@ void main() {
   float spec = pow(max(dot(n, normalize(KEY + V)), 0.0), 32.0) * key * shade + pow(max(dot(n, normalize(bL + V)), 0.0), 48.0) * fall;
   vec3 col = alb * (AMB + KEYC * dif * key + BRUSHC * bdif) + pc * a * (0.06 + 0.1 * uGlow + 0.45 * uReveal);
   col += (KEYC + BRUSHC * fall) * spec * wet * 0.6;
-  col += pc * heat * 0.3;
+  // Raking light catches the relief on fresh paint. Lift dark pigment at a distance.
+  float pigment = max(pc.r, max(pc.g, pc.b));
+  col += pc * (heat * .49 + a * (.21 + .34 * uReveal) / (.32 + pigment));
+  col += KEYC * (.04 + .14*heat) * pow(1. - clamp(dot(n,V), 0., 1.), 3.) * a;
   float d = length(uCam - vWorld);
   col = mix(VOID, col, exp(-d * mix(0.0026, 0.0006, uReveal)));
   fragColor = vec4(clamp(col, 0.0, 8.0), 1.0);

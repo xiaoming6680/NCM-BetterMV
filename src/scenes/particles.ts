@@ -55,7 +55,12 @@ const vertexShader = /* glsl */ `
     p += curl(p * 0.6 + aSeed.xyz * 6.0) * 0.06 * uDrift;
     // Burst: out from the middle along each point's own direction, harder for the bright ones.
     vec3 dir = normalize(vec3(p.xy + (aSeed.xy - 0.5) * 0.3, (aSeed.w - 0.5) * 2.0));
-    p += dir * uBurst * (1.5 + aSeed.w * 4.0) * (0.6 + lum);
+    // Keep a legible core and peel the bright grains off into two curving streams.
+    float satellite = smoothstep(.68, .94, aSeed.w);
+    float throwD = uBurst * (.12 + .28 * aSeed.w + satellite * 4.6) * (.68 + lum);
+    p += dir * throwD;
+    float twist = throwD * (.88 + glow*.32) * (aSeed.x < .5 ? -1. : 1.);
+    p.xy = mat2(cos(twist), sin(twist), -sin(twist), cos(twist)) * p.xy;
     // Vortex: turn round the z axis, the inner ring faster.
     float r = length(p.xy), a = atan(p.y, p.x) + uVortex * (1.8 / (0.4 + r)) * (0.7 + aSeed.x * 0.6);
     p.xy = vec2(cos(a), sin(a)) * r;
@@ -72,6 +77,9 @@ const vertexShader = /* glsl */ `
     // cover's points still glow, and the sound sets how bright.)
     vec3 hueC = mix(aColor, aColor / max(0.2, max(aColor.r, max(aColor.g, aColor.b))), 0.6);
     vColor = mix(aColor * (0.95 + uKick * 0.35), hueC * (uBase + 1.6 * glow), on);
+    float star = on * satellite * smoothstep(.06,.32,uBurst);
+    gl_PointSize *= 1. + star * (1.3 + 1.2 * glow);
+    vColor += star * (.07 + .46 * glow) * (hueC + vec3(.25,.26,.36));
     vA = (0.7 + lum * 0.3) * aW;
     gl_Position = projectionMatrix * mv;
   }`;
@@ -81,7 +89,7 @@ const fragmentShader = /* glsl */ `
   void main() {
     float r = length(gl_PointCoord - 0.5) * 2.0;
     if (r > 1.0) discard;
-    gl_FragColor = vec4(vColor, vA * smoothstep(1.0, 0.35, r));
+    gl_FragColor = vec4(vColor, vA * (1. - smoothstep(.35, 1., r)));
   }`;
 
 /**
@@ -190,7 +198,7 @@ export class Particles implements MvScene {
     const soft = this.look === 'ballad';
     const beat = 60 / Math.max(40, info.bpm);
     const random = rng(shot.seed);
-    const k = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start));
+    const k = music.visual.progress(t, shot.start, shot.end);
     const kick = soft ? 0 : music.pulse('kick', t, 0.12);
     const since = t - shot.start;
     u.uTime.value = t;

@@ -117,12 +117,14 @@ const fragmentShader = /* glsl */ `
     vec3 n = normalize(vN);
     vec3 L = normalize(vec3(-0.45, 0.6, 0.66));
     float dif = max(dot(n, L), 0.0);
-    if (abs(vFace) < 0.5) { gl_FragColor = vec4(mix(uInk, uPaper, 0.16) * (0.45 + 0.7 * dif), 1.0); return; }
+    if (abs(vFace) < 0.5) { gl_FragColor = vec4(mix(uInk, uSignal, .38 + .35*vBar) * (.38 + .72*dif), 1.0); return; }
     vec3 V = normalize(cameraPosition - vWorld), H = normalize(L + V);
     // Lit as at rest when flat; brighter turned to the light, darker away. A glint only while turning.
     float shade = 1.0 + 0.65 * (dif - L.z);
     float glint = pow(max(dot(n, H), 0.0), 90.0) * smoothstep(0.02, 0.25, 1.0 - abs(n.z));
-    vec3 col = picture(vImg);
+    // Raking light travels over the moving hinge, leaving the flat cover untouched.
+    float edgeLight = pow(1.0 - abs(dot(n, V)), 3.0) * (1.0 - abs(n.z));
+    vec3 col = picture(vImg) + edgeLight * (uSignal * .65 + uPaper * .25);
     // The words, printed on whichever face is up (rect: centre and size in board units).
     vec2 q = (vBoard - uLyricRect.xy) / uLyricRect.zw + 0.5;
     if (uLyricOn > 0.5 && q.x > 0.0 && q.x < 1.0 && q.y > 0.0 && q.y < 1.0) {
@@ -263,7 +265,7 @@ export class Flip implements MvScene {
     u.uDetail.value.set(0.3 + random() * 0.4, 0.3 + random() * 0.4);
     u.uKick.value = (soft ? 0.5 : 1) * music.pulse('kick', t, 0.1);
 
-    const k = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start));
+    const k = music.visual.progress(t, shot.start, shot.end);
     const sign = random() < 0.5 ? -1 : 1;
     const cam = this.camera;
     if (soft) {

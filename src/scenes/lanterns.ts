@@ -35,10 +35,18 @@ const SKY_FRAG = /* glsl */ `
     vec2 sp = vec2(atan(d.x, -d.z) * 700.0, e * 700.0);
     float st = step(0.9985, h21(floor(sp))) * (1.0 - smoothstep(0.1, 0.35, length(fract(sp) - 0.5))) * smoothstep(0.06, 0.3, e);
     c += vec3(0.6, 0.65, 0.8) * st * 0.3;
-    // The far shore: low hills along the horizon.
+    // The distant valley is still readable between releases. The same sky is sampled in the water.
     float az = atan(d.x, -d.z);
-    float ridge = 0.012 + 0.02 * n1(az * 9.0) + 0.008 * n1(az * 31.0);
-    if (d.y < ridge && d.y > -0.002) c = uShore;
+    float farHill = 0.065 + 0.074 * n1(az * 6.0 + 21.0) + 0.022 * n1(az * 24.0);
+    float ridge = 0.015 + 0.045 * n1(az * 9.0) + 0.012 * n1(az * 31.0);
+    float glow = exp(-abs(az + 0.27) * 3.5 - e * 6.0);
+    c += vec3(0.045,0.060,0.13) * exp(-e * 3.4) + uGlow * 0.64 * glow;
+    c = mix(c, mix(uShore, c, 0.48), 1.0 - smoothstep(farHill - 0.004, farHill + 0.004, e));
+    c = mix(c, uShore + 0.065 * uGlow * glow, 1.0 - smoothstep(ridge - 0.002, ridge + 0.002, e));
+    float town = (az + 0.5) * 163.0;
+    float lit = h21(vec2(floor(town), 6.3));
+    vec2 windowPos = vec2((fract(town) - 0.5) * 0.006, e - 0.003 - 0.008 * lit);
+    c += uGlow * (0.3 + uWarm) * step(0.58,lit) * exp(-680.0 * length(windowPos));
     return c;
   }
   void main() {
@@ -208,7 +216,7 @@ export class LanternScene implements MvScene {
 
   /** The camera at t on a shot. */
   private pose(shot: Shot, t: number, eye: THREE.Vector3, target: THREE.Vector3): void {
-    const k = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start)), e = inOutCubic(k);
+    const k = this.init.music.visual.progress(t, shot.start, shot.end), e = inOutCubic(k);
     const side = rng(shot.seed)() < 0.5 ? -1 : 1;
     if (shot.variant === 'rise') {
       eye.set(side * 1.5, lerp(1.2, 9, e), lerp(5, 1, e));
@@ -256,8 +264,8 @@ export class LanternScene implements MvScene {
     this.mirrorU.uBright.value = bright;
     this.lampU.uTime.value = this.mirrorU.uTime.value = t;
     this.skyU.uTime.value = t;
-    this.skyU.uWarm.value = Math.min(1, n / 160);
-    ctx.fx.bloom = 0.45;
+    this.skyU.uWarm.value = Math.min(1, n / 180 + 0.1 * music.env('mid', t));
+    ctx.fx.bloom = 0.32;
     ctx.fx.vignette = 0.55;
     ctx.fx.grain = 0.05;
     this.rig.update(this.camera, ctx.lyrics, t, ctx.aspect, shot.section.energy);

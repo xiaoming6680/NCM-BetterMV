@@ -89,11 +89,20 @@ const fragmentShader = /* glsl */ `
     // The new view scans down from the top; a hairline in the signal colour on its front.
     float front = 1.0 - uWipe;
     vec3 col = y > front ? view(uB) : view(uA);
-    col += uSignal * exp(-pow((y - front) * uRes.y / 1.6, 2.0)) * step(0.001, uWipe) * step(uWipe, 0.999) * 1.5;
+    col += uSignal * exp(-pow(abs(y - front) * uRes.y / 1.6, 2.0)) * step(0.001, uWipe) * step(uWipe, 0.999) * 1.5;
     float fog = clamp(length(vWorld - uCam) / 46.0, 0.0, 1.0);
     // Dark land, lit where the sound is passing over it (every view: the render views are of a world the song lights).
     col = mix(uInk, col, 0.22 + 0.9 * vS);
-    col = mix(col, uInk, fog * fog);
+    // Luminous topographic contours with major and minor intervals, locked to the terrain.
+    float h = vWorld.y * 3.2;
+    float aa = max(.018, fwidth(h));
+    float contours = 1. - smoothstep(.0, aa, abs(fract(h + .5) - .5));
+    float major = 1. - smoothstep(.0, aa, abs(fract(h*.25 + .5) - .5)*4.);
+    vec3 coast = mix(vec3(.025,.34,.54), uAccent, .46);
+    vec3 crest = mix(vec3(1.,.52,.14), uSignal, .35);
+    col *= mix(vec3(.18,.45,.57), vec3(.94,.88,.74), smoothstep(.2, 2.5, vWorld.y));
+    col += (coast * contours * .35 + crest * major * .7) * (.06 + vS) / (1. + aa*aa*7.);
+    col = mix(col, uInk + coast * .09, fog * fog);
     gl_FragColor = vec4(col * (1.0 + uFlash * 0.15), 1.0);
   }`;
 
@@ -106,7 +115,7 @@ export class DebugScene implements MvScene {
   private ring: SpecRing;
   private hasSound: boolean;
 
-  constructor(init: SceneInit) {
+  constructor(private init: SceneInit) {
     const { palette } = init;
     this.ring = new SpecRing(Spectrogram.of(init.stereo, init.music.duration + 8, NB, 30), RING);
     this.hasSound = !!init.stereo;
@@ -218,11 +227,10 @@ export class DebugScene implements MvScene {
    * From the top: lying flat over the land, read the way up the frame was as the line began.
    */
   private placeLine(root: THREE.Object3D, start: number, end: number, t: number, shot: Shot): void {
-    const len = Math.max(0.2, shot.end - shot.start);
     const random = rng(shot.seed);
     const side = random() < 0.5 ? -1 : 1;
     random();
-    const at = Math.max(start, shot.start);
+    const at = this.init.music.visual.seconds(Math.max(start, shot.start));
     if (shot.variant === 'orbit') {
       const a = at * 0.18 * side + random() * 6;
       root.position.set(0, 5.2, 0);
@@ -233,7 +241,7 @@ export class DebugScene implements MvScene {
       root.rotation.set(-Math.PI / 2, at * 0.12 * side + Math.PI, 0, 'YXZ');
       root.scale.setScalar(2.2);
     } else {
-      const k = clamp01((Math.min(t, end - 0.5) - shot.start) / len);
+      const k = this.init.music.visual.progress(Math.min(t, end - 0.5), shot.start, shot.end);
       const z = lerp(16, -12, k * (0.9 + 0.1 * k)) - 6;
       const x = 0.08 * Math.sin((z / SIZE + 0.5) * 9) * SIZE;
       root.position.set(x, Math.max(this.heightAt(x, z) + 1.4, 1.6) + 0.15, z);
@@ -242,15 +250,15 @@ export class DebugScene implements MvScene {
 
   update(ctx: FrameCtx): void {
     const { t, music, shot } = ctx;
-    const len = Math.max(0.2, shot.end - shot.start), k = clamp01(ctx.shotT / len);
+    const k = music.visual.progress(t, shot.start, shot.end);
     const random = rng(shot.seed);
     const side = random() < 0.5 ? -1 : 1, first = Math.floor(random() * VIEWS.length);
-    const info = music.at(t), beat = 60 / Math.max(40, info.bpm);
+    const pos = music.visual.position(t), clock = pos * .5;
     // A new view each beat of the shot, wiping down over the first quarter beat.
-    const b0 = Math.floor(music.beatPos(shot.start) + 0.5), bi = Math.max(0, Math.floor(info.pos) - b0);
+    const b0 = Math.floor(music.visual.position(shot.start) + 0.5), bi = Math.max(0, Math.floor(pos) - b0);
     const viewOf = (n: number) => (first + n * 3) % VIEWS.length;
     const cur = viewOf(bi), prev = viewOf(bi - 1);
-    const wipe = bi === 0 ? 1 : outExpo(clamp01((info.phase * beat) / (beat * 0.3)));
+    const wipe = bi === 0 ? 1 : outExpo(clamp01((pos - Math.floor(pos)) / 0.3));
     const u = this.material.uniforms;
     u.uA.value = prev; u.uB.value = cur; u.uWipe.value = wipe;
     u.uFlash.value = music.pulse('kick', t, 0.1) * 0.6;
@@ -262,14 +270,14 @@ export class DebugScene implements MvScene {
     const cam = this.camera;
     switch (shot.variant) {
       case 'orbit': {
-        const a = t * 0.18 * side + random() * 6;
-        cam.position.set(Math.cos(a) * 15, 9 + 2 * Math.sin(t * 0.3), Math.sin(a) * 15);
+        const a = clock * 0.18 * side + random() * 6;
+        cam.position.set(Math.cos(a) * 15, 9 + 2 * Math.sin(clock * 0.3), Math.sin(a) * 15);
         cam.lookAt(0, 3.5, 0);
         cam.fov = 48;
         break;
       }
       case 'top': {
-        const a = t * 0.12 * side;
+        const a = clock * 0.12 * side;
         cam.position.set(Math.sin(a) * 2, 30 - 6 * k, Math.cos(a) * 2);
         cam.up.set(Math.sin(a), 0, Math.cos(a));
         cam.lookAt(0, 0, 0);

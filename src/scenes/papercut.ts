@@ -44,13 +44,24 @@ const fragmentShader = /* glsl */ `
     vec2 uv = fold(p, edge);
     // (Read blurred: scissors cut clean shapes, not a photo's grain.)
     float l = dot(texture2D(uCover, uv, 2.5).rgb, vec3(0.2126, 0.7152, 0.0722));
-    float keep = smoothstep(uThresh + 0.015, uThresh - 0.015, l);
+    float keep = 1.0 - smoothstep(uThresh - 0.015, uThresh + 0.015, l);
     if (uKeepLight > 0.5) keep = 1.0 - keep;
     float r = length(p);
     float rim = 1.0 - smoothstep(0.008, 0.012, abs(r - uRadius * 0.975));
     rim = max(rim, 1.0 - smoothstep(0.003, 0.006, abs(r - uRadius * 0.935)));
     float inner = 1.0 - smoothstep(uRadius * 0.93, uRadius * 0.935, r);
-    return max(max(keep, edge) * inner, rim) * (1.0 - smoothstep(uRadius - 0.003, uRadius, r));
+    // Leave an unbroken rib and a pierced leaf in every fold, even on flat or nearly white covers.
+    float a = (atan(p.y, p.x) + uRot) * uSeg;
+    float petal = 0.5 - 0.5 * cos(a);
+    float t = r / uRadius;
+    float w = max(0.003, fwidth(t));
+    float leaf = abs(t - (0.56 + 0.17 * petal)) - 0.078 * petal;
+    float heart = abs(t - (0.13 + 0.17 * petal)) - 0.065 * petal;
+    float cut = min(leaf, heart);
+    float rimCut = abs(t - 0.865) - 0.036 * pow(petal, 3.0);
+    float ribs = 1.0 - smoothstep(0.007, 0.014, min(abs(cut), abs(rimCut)));
+    float lace = max(max(keep, edge), ribs) * smoothstep(-w, w, min(cut, rimCut));
+    return max(lace * inner, rim) * (1.0 - smoothstep(uRadius - 0.003, uRadius, r));
   }
   void main() {
     vec2 p = vP * vec2(uAspect, 1.0) / uScale;
@@ -187,7 +198,8 @@ export class PaperCut implements MvScene {
     u.uZoom.value = this.zoom + 0.035 * steps;
     const bloom = shot.variant === 'bloom';
     u.uRot.value = (bloom ? 0.4 * dir : dir * t * 0.035) + dir * 0.035 * steps;
-    u.uScale.value = bloom ? 1.35 : 1;
+    const lift = music.pulse('accent', t, 0.32);
+    u.uScale.value = (bloom ? 1.18 : 1) * Math.min(1, ctx.aspect * 0.92) * (1 + 0.024 * lift);
     ctx.fx.bloom = 0.04;
     ctx.fx.vignette = 0.25;
     ctx.fx.grain = 0.035;

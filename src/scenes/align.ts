@@ -200,6 +200,16 @@ export class AlignScene implements MvScene {
     const frame = t >= tm ? clamp01((t - tm) / 0.25) : 0;
     if (frame > 0) {
       const r = HALF * 1.06, I = 1.6 * (0.5 + closed);
+      // As the cover locks together, a pair of audio rulers frames the registration.
+      for (let i = 0; i < level.length; i++) {
+        const volume = level[i], y = r * (2 * (i + .5) / level.length - 1);
+        const amp = (.24 + volume * .76) * frame;
+        for (const side of [-1, 1]) {
+          const x = side * r * 1.06;
+          L.seg(x, y, 0, x + side * r * (.018 + .26 * volume * volume), y, 0,
+            i % 4 ? 1 : 2.2, paper.r * amp, paper.g * amp, paper.b * amp);
+        }
+      }
       const corners = [[-r, -r], [r, -r], [r, r], [-r, r]];
       for (let k = 0; k < 4; k++) {
         const [x0, y0] = corners[k], [x1, y1] = corners[(k + 1) % 4];

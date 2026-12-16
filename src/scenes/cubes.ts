@@ -59,7 +59,7 @@ attribute vec3 aMeta;
 uniform float uTravel, uT, uKick, uBurst;
 uniform vec2 uShape;
 uniform float uBand[${NB}];
-varying vec3 vN;
+varying vec3 vN, vLocal;
 varying float vTint, vFog, vLev;
 vec3 turn(vec3 v, vec3 k, float a) { return v * cos(a) + cross(k, v) * sin(a) + k * dot(k, v) * (1.0 - cos(a)); }
 void main() {
@@ -70,6 +70,7 @@ void main() {
   float ang = uT * aRot.w + aPos.z * 3.1;
   vec3 c = vec3(aPos.xy * uShape * (1.0 + 0.22 * uBurst), -${NEAR.toFixed(1)} - d);
   vec4 mv = modelViewMatrix * vec4(c + turn(position * size, axis, ang), 1.0);
+  vLocal = position;
   vN = turn(normal, axis, ang);
   vTint = aMeta.z;
   vLev = lev;
@@ -79,7 +80,7 @@ void main() {
 
 function cubeFrag(ink: THREE.Color, sig: THREE.Color, acc: THREE.Color, paper: THREE.Color): string {
   return /* glsl */ `
-varying vec3 vN;
+varying vec3 vN, vLocal;
 varying float vTint, vFog, vLev;
 const vec3 INK = ${v3(ink)}, SIG = ${v3(sig)}, ACC = ${v3(acc)}, PAPER = ${v3(paper)};
 void main() {
@@ -88,7 +89,12 @@ void main() {
   float tone = l > 0.5 ? 1.0 : l > -0.15 ? 0.45 : 0.15;
   vec3 base = vTint < 0.72 ? SIG : vTint < 0.94 ? ACC : PAPER;
   // (Capped below white: brighter, the lit face and the side both clipped to one flat colour.)
-  vec3 col = base * tone * (0.3 + 0.75 * vLev);
+  vec3 col = base * tone * (.22 + .68 * vLev);
+  vec3 edges = abs(vLocal);
+  float rim = max(min(edges.x, edges.y), min(edges.z, max(edges.x, edges.y)));
+  float aa = fwidth(rim);
+  float bevel = smoothstep(.463-aa, .496+aa, rim) / (1. + 24.*aa);
+  col += mix(base,PAPER,.46) * bevel * (.17 + .83*vLev);
   gl_FragColor = vec4(mix(INK, col, vFog), 1.0);
 }`;
 }
@@ -104,7 +110,6 @@ export class Cubes implements MvScene {
   private lev = new Float32Array(NB);
   private blocks: LyricBlocks;
   private readonly soft: boolean;
-  private readonly tempo: number;
 
   constructor(private init: SceneInit, look: 'pulse' | 'ballad' = 'pulse') {
     this.soft = look === 'ballad';
@@ -114,7 +119,6 @@ export class Cubes implements MvScene {
     this.spec = Spectrogram.of(init.stereo, music.duration + 8, NB, 40);
     this.flight = new Flight(music, this.soft);
     this.hits = Accents.of(music);
-    this.tempo = clamp01(((music.a.bpm || 120) - 60) / 120) * 0.5 + 0.75;
 
     // The stripes, on the frame.
     this.backU = {
@@ -197,7 +201,7 @@ export class Cubes implements MvScene {
   update(ctx: FrameCtx): void {
     const { t, shot, music } = ctx;
     const sec = shot.section, loud = sec.label === 'chorus' || sec.label === 'drop';
-    this.pose(t, shot);
+    this.pose(music.visual.seconds(t), shot);
     const random = rng(shot.seed ^ 0x77);
 
     // The spectrum now, held a little (quick up, down at 2 a second).
@@ -217,7 +221,7 @@ export class Cubes implements MvScene {
     this.cubeU.uKick.value = kick;
     this.cubeU.uBurst.value = burst * (this.soft ? 0.4 : 1);
     this.cubeU.uT.value = t;
-    const travel = this.flight.at(t) * CRUISE * this.tempo;
+    const travel = this.flight.at(t) * CRUISE;
     this.cubeU.uTravel.value = travel;
 
     // The stripes: drifting, a stripe on each hit since the shot began, half a stripe on the strong ones.
@@ -227,7 +231,7 @@ export class Cubes implements MvScene {
     b.uAngle.value = [0.6, -0.6, 0.35, 1.0][Math.floor(random() * 4)];
     b.uPeriod.value = loud ? 0.13 : 0.18;
     b.uPhase.value = t * (this.soft ? 0.12 : 0.3) + steps;
-    b.uTone.value = (loud ? 0.38 : 0.28) * (this.init.palette.light ? 0.75 : 1);
+    b.uTone.value = (loud ? .19 : .15) * (this.init.palette.light ? 0.75 : 1);
     // The arrows: in loud sections, one more on each hit of the bar (eight at most), the newest growing in.
     const bar = music.at(t).bar, d0 = music.downbeats[bar] ?? 0;
     let arrows = 0;
@@ -255,7 +259,7 @@ export class Cubes implements MvScene {
       return smooth(x / 0.4);
     });
 
-    const speed = this.flight.speedAt(t) * CRUISE * this.tempo;
+    const speed = this.flight.speedAt(t) * CRUISE;
     ctx.fx.travel = shot.variant === 'side' ? 0 : speed;
     ctx.fx.bloom = this.soft ? 0.4 : 0.32;
     ctx.fx.vignette = 0.5;

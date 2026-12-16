@@ -53,11 +53,14 @@ void main() {
   // Ahead: dim; crossing now: a flare; behind: glowing on, fading.
   float age = (uNow - col) / ${COLS.toFixed(1)};
   float lit = age < 0.0 ? 0.3 + 0.7 * exp(age * 2.5) : 1.0;
-  lit *= 1.0 + 2.2 * exp(-pow(age / 0.06, 2.0));
+  lit *= 1.0 + 2.2 * exp(-pow(abs(age) / 0.06, 2.0));
   float k = band / ${(NB - 1).toFixed(1)};
   vec3 tone = k < 0.5 ? mix(LOW, MID, smoothstep(0.05, 0.5, k)) : mix(MID, HIGH, smoothstep(0.55, 1.0, k));
-  vCol = tone * (0.06 + 1.7 * v * v) * lit * uGain;
-  gl_PointSize = uScale * (0.035 + 0.05 * v) / -mv.z;
+  // Brighter ribs mark the turn of the tube. Between them the spectrum remains a point cloud.
+  float rib = pow(abs(cos(a * 4.)), 54.);
+  float trail = smoothstep(-1.6, -.1, age);
+  vCol = (tone * (.09 + 1.7 * v * v) + mix(MID, HIGH, v) * rib * (.1 + .32 * trail)) * lit * uGain;
+  gl_PointSize = uScale * (.038 + .05 * v + .018 * rib) / max(.04, -mv.z);
 }`;
 }
 
@@ -97,7 +100,6 @@ export class Channel implements MvScene {
   readonly camera = new THREE.PerspectiveCamera(70, 16 / 9, 0.05, 400);
   private ring: SpecRing;
   private flight: Flight;
-  private cruise: number;
   private rowZ = new Float32Array(ROWS);
   private rowTex: THREE.DataTexture;
   private u: Record<string, THREE.IUniform>;
@@ -118,7 +120,6 @@ export class Channel implements MvScene {
     this.scene.background = palette.ink.clone().multiplyScalar(0.06);
     this.ring = new SpecRing(Spectrogram.of(init.stereo, music.duration + 8, NB, 30), RING);
     this.flight = new Flight(music, this.soft);
-    this.cruise = 7 * (clamp01(((music.a.bpm || 120) - 60) / 120) * 0.5 + 0.75);
     this.rowTex = new THREE.DataTexture(this.rowZ, ROWS, 1, THREE.RedFormat, THREE.FloatType);
     this.rowTex.minFilter = this.rowTex.magFilter = THREE.NearestFilter;
     this.rowTex.needsUpdate = true;
@@ -163,19 +164,20 @@ export class Channel implements MvScene {
   }
 
   /** World z at song time t (flying towards −z). */
-  private z(t: number): number { return -this.flight.at(t) * this.cruise; }
+  private z(t: number): number { return -this.flight.at(t) * 7; }
 
   private pose(t: number, shot: Shot): void {
     const random = rng(shot.seed);
     const side = random() < 0.5 ? -1 : 1, phase = random() * 6.28;
     const cam = this.camera, z = this.z(t - LEAD);
-    let x = Math.sin(t * 0.37 + phase) * 0.25, y = Math.sin(t * 0.29 + phase * 2) * 0.2, roll = 0;
+    const clock = this.init.music.visual.seconds(t);
+    let x = Math.sin(clock * 0.37 + phase) * 0.25, y = Math.sin(clock * 0.29 + phase * 2) * 0.2, roll = 0;
     if (shot.variant === 'wall') { x = side * R * 0.5; y = -R * 0.12; }
     else if (shot.variant === 'roll') roll = side * this.flight.at(t) * 0.05;
     cam.position.set(x, y, z);
     cam.up.set(0, 1, 0);
     cam.lookAt(x * 0.3, y * 0.3, z - 20);
-    cam.rotateZ(roll + 0.08 * Math.sin(t * 0.21 + phase));
+    cam.rotateZ(roll + 0.08 * Math.sin(clock * 0.21 + phase));
     cam.updateMatrixWorld();
   }
 

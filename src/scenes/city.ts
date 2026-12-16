@@ -31,6 +31,10 @@ const u3 = (c: THREE.Color, k = 1) => new THREE.Vector3(+(c.r * k).toFixed(5), +
 const lamp = (c: THREE.Color) => { const m = Math.max(c.r, c.g, c.b, 1e-4); return c.clone().multiplyScalar(1 / m); };
 
 const COMMON = /* glsl */ `
+// Retain window detail even when the travelling surge lights the whole block.
+vec3 exposeCity(vec3 c) {
+  return c / (1. + max(max(c.r, c.g), c.b) * .72);
+}
 #define PI 3.14159265359
 #define TAU 6.28318530718
 mat2 rot2(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
@@ -64,14 +68,14 @@ function atmosphere(p: { ink: THREE.Color; signal: THREE.Color; accent: THREE.Co
     mix(sig, paper, 0.15, 0.26), mix(sig, acc, 0.3, 0.22), mix(acc, sig, 0.35, 0.15), mix(acc, ink, 0.4, 0.085),
     mix(ink, acc, 0.35, 0.05), mix(ink, acc, 0.3, 0.038), mix(ink, acc, 0.25, 0.03), mix(ink, acc, 0.2, 0.026),
   ].map(c => c.add(new THREE.Color(0.0015, 0.002, 0.004)));
-  const haze = mix(ink, acc, 0.25, 0.22).add(new THREE.Color(0.002, 0.0025, 0.005));
+  const haze = mix(ink, acc, 0.25, 0.22).add(new THREE.Color(0.004, 0.011, 0.025));
   const amb = mix(ink, acc, 0.3, 0.22).add(new THREE.Color(0.002, 0.003, 0.006));
   return { uSky: { value: cols.map(c => u3(c)) }, uHazeCol: { value: u3(haze) }, uAmb: { value: u3(amb) } };
 }
 const KNOTS = [-12, -5, -1.2, 0, 0.5, 1.3, 2.6, 5, 10, 20, 45, 90];
 const ATMOSPHERE = /* glsl */ `
 uniform vec3 uCam;
-uniform float uLights, uTime, uHaze, uTraffic, uExposure;
+uniform float uLights, uTime, uHaze, uExposure;
 uniform vec3 uSky[12], uHazeCol, uAmb;
 const float KN[12] = float[12](${KNOTS.map(k => k.toFixed(2)).join(', ')});
 #define SKY uSky
@@ -143,7 +147,7 @@ float lightRow(float u, float dv, float s, float w, float seed, float pOn, float
   float cont = pOn / s * g / (SQ2PI * w);
   float b = smoothstep(0.30 * s, 0.60 * s, w);
   if (b >= 1.0) return cont;
-  float uu = u - speed * uTraffic * uTime;
+  float uu = u - speed * uTime;
   float i0 = floor(uu / s), acc = 0.0;
   for (int k = -1; k <= 1; k++) {
     float i = i0 + float(k);
@@ -425,7 +429,7 @@ void main() {
   float T = transmit(vW);
   vec3 o = (c * T + fogCol(V) * (1.0 - T)) * uExposure;
   if (any(isnan(o)) || any(isinf(o))) o = vec3(0.0); // (a rare bad pixel would black the frame out through the glow)
-  fragColor = vec4(o, 1.0);
+  fragColor = vec4(exposeCity(o), 1.0);
 }`;
 
 /** The code the towers share with the ground. */
@@ -457,14 +461,14 @@ export class City implements MvScene {
   private stands = new Stands([[-0.2, 0.1], [0.2, 0.04], [0, 0.14]]);
   private readonly soft: boolean;
 
-  constructor(init: SceneInit, look: 'pulse' | 'ballad' = 'pulse') {
+  constructor(private init: SceneInit, look: 'pulse' | 'ballad' = 'pulse') {
     const { palette, music } = init;
     this.soft = look === 'ballad';
     this.scene.background = palette.ink.clone();
     this.u = {
       ...atmosphere(palette), ...lampColours(palette),
       uBeacon: { value: new THREE.Vector3(...lamp(palette.signal).toArray().map(v => +v.toFixed(4))) },
-      uCam: { value: new THREE.Vector3() }, uLights: { value: 1 }, uTime: { value: 0 }, uHaze: { value: 1 }, uTraffic: { value: 1 },
+      uCam: { value: new THREE.Vector3() }, uLights: { value: 1 }, uTime: { value: 0 }, uHaze: { value: 1 },
       uExposure: { value: 1 }, uInvVP: { value: this.invVP }, uSurge: { value: this.surgeU }, uFocal: { value: 1000 }, uBeat: { value: 0 },
       uCenters: { value: CENTERS.map(c => new THREE.Vector4(...c)) },
     };
@@ -537,10 +541,11 @@ export class City implements MvScene {
   setViewport(_width: number, height: number): void { this.height = height; }
 
   /** The camera at time t (m): high sinks slowly looking down; horizon runs low towards the glow; glide flies forward. */
-  private pose(t: number, shot: Shot, pos: THREE.Vector3, quat: THREE.Quaternion): void {
+  private pose(time: number, shot: Shot, pos: THREE.Vector3, quat: THREE.Quaternion): void {
     const random = rng(shot.seed);
     const side = random() < 0.5 ? -1 : 1, phase = random() * 6.28;
-    const k = Math.max(0, t - shot.start);
+    const t = this.init.music.visual.seconds(time);
+    const k = Math.max(0, t - this.init.music.visual.seconds(shot.start));
     if (shot.variant === 'canyon') {
       // Low between the towers down the corridor kept clear for it (cityTowers.ts).
       pos.set(CANYON_X + Math.sin(t * 0.11 + phase) * 14, CANYON_Y - 12 + Math.sin(t * 0.23) * 6, -t * 70);
@@ -565,8 +570,7 @@ export class City implements MvScene {
     const u = this.u, sec = shot.section;
     const loud = sec.label === 'chorus' || sec.label === 'drop';
     (u.uCam.value as THREE.Vector3).copy(cam.position);
-    u.uTime.value = t;
-    u.uTraffic.value = music.at(t).bpm / 120;
+    u.uTime.value = music.visual.seconds(t);
     // Calm sections run dimmer; a chorus powers up from its first downbeat (the big surge carries the lights on).
     const into = loud ? smooth((t - sec.start) / 0.6) : 0;
     // …and in loud sections the whole city's lights lift on each kick at once, before its surge has spread (the surge
@@ -608,7 +612,7 @@ export class City implements MvScene {
       return smooth((s.depth(time) - reach * 0.3) / (reach * 0.25));
     });
 
-    ctx.fx.bloom = 0.5;
+    ctx.fx.bloom = .32;
     ctx.fx.vignette = 0.5;
     ctx.fx.grain = 0.035;
   }

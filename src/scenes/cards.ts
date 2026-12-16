@@ -161,10 +161,11 @@ export class CardsScene implements MvScene {
   }
 
   /** How much further back the camera stands in a frame narrower than 16:9, so the ring keeps clear of the type. */
-  private static back(aspect: number): number { return Math.max(1, 1.72 / aspect); }
+  private static back(aspect: number): number { return Math.max(1, (aspect < 1.06 ? 1.08 : 1.72) / aspect); }
 
   /** How wide the type may run: from the left margin to just short of the ring. */
   private columnWidth(aspect: number): number {
+    if (aspect < 1.06) return aspect * 1.68;
     return (SHIFT * aspect - 0.85 / CardsScene.back(aspect)) - (-aspect + 0.26) - 0.1;
   }
 
@@ -197,7 +198,10 @@ export class CardsScene implements MvScene {
     cam.lookAt(0, ty, 0);
     cam.updateMatrixWorld();
     cam.updateProjectionMatrix();
-    cam.projectionMatrix.elements[8] = -SHIFT;
+    // A tall frame stacks the title and the ring, giving both the full width.
+    const stacked = this.aspect < 1.06;
+    cam.projectionMatrix.elements[8] = stacked ? 0 : -SHIFT;
+    cam.projectionMatrix.elements[9] = stacked ? .43 : 0;
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
     // Front-on is where the camera is: the near side of the ring reads brighter than the far side.
     const fx0 = Math.sin(az), fz0 = Math.cos(az);
@@ -208,7 +212,7 @@ export class CardsScene implements MvScene {
     const head = clamp01((s - s0) / sw), eased = (1 - Math.cos(Math.PI * head)) / 2;
     const reach = eased * (Math.PI * 2);
     // The light on the floor comes up as the ring is drawn round it.
-    this.pool.material.uniforms.uK.value = 0.12 * smooth(eased * 1.3);
+    this.pool.material.uniforms.uK.value = .05 + .07 * smooth(eased * 1.3);
     // (Widths in pixels at 720p, scaled with the frame so the picture is the same at any size.)
     const px = Math.max(1, this.resolution.y / this.pixelRatio / 720), W = 2 * px;
     const seg = (ax: number, ay: number, az2: number, bx: number, by: number, bz: number, w: number, c: THREE.Color, k: number) => {
@@ -222,9 +226,14 @@ export class CardsScene implements MvScene {
     const CIRC = 160;
     for (let k = 0; k < CIRC; k++) {
       const a0 = (k / CIRC) * Math.PI * 2, a1 = ((k + 1) / CIRC) * Math.PI * 2;
-      if (a0 > reach) break;
+      const ready = a0 <= reach ? 1 : .32;
       const x0 = Math.sin(a0) * R, z0 = Math.cos(a0) * R, x1 = Math.sin(a1) * R, z1 = Math.cos(a1) * R;
-      seg(x0, 0, z0, x1, 0, z1, 1, paper, 0.16 * near(x0, z0));
+      const light = near(x0, z0) * ready;
+      seg(x0, 0, z0, x1, 0, z1, 1, paper, .22 * light);
+      // A graduated scale and a short luminous tail under the drawing head.
+      const out = k % 10 ? 1.046 : 1.12, trail = Math.exp(-Math.abs(a0 - reach) * 3.5) * (1 - eased) * smooth(head * 6);
+      seg(x0 * 1.02, 0, z0 * 1.02, x0 * out, 0, z0 * out, px, paper, light * (.23 + trail));
+      seg(x0 * .91, 0, z0 * .91, x1 * .91, 0, z1 * .91, W, signal, light * (.09 + 1.2 * trail));
     }
 
     // Once the ring is whole, each downbeat sends a swell out both ways round it from the playhead, meeting on the
@@ -254,13 +263,14 @@ export class CardsScene implements MvScene {
     const ageOf = (ang: number) => ((reach - ang) / (Math.PI * 2)) * sw;
     for (let i = 0; i < PILLARS; i++) {
       const ang = this.angle[i];
-      if (ang > reach) continue;
-      const rise = surge(ageOf(ang), 0.07);
+      // The unlit part is a dim outline of the song, visible while paused at zero.
+      const lit = ang > reach ? 0 : surge(ageOf(ang), .07);
+      const rise = .48 + .52 * lit;
       const lift = swellAt(ang);
       const h = H * (0.04 + 0.96 * this.height[i]) * rise * (1 + 0.28 * lift) + H * 0.06 * lift;
       const x = Math.sin(ang) * R, z = Math.cos(ang) * R;
       const w = W, c = this.loud[i] || i === now ? signal : paper;
-      const k = near(x, z) * side(x, z) * (this.loud[i] ? 1.2 : 0.65) * (0.55 + 0.45 * this.height[i]) * (1 + 0.9 * lift) * (i === now ? 1 + 1.5 * nowK : 1);
+      const k = (.33 + .67 * lit) * near(x, z) * side(x, z) * (this.loud[i] ? 1.2 : 0.65) * (0.55 + 0.45 * this.height[i]) * (1 + 0.9 * lift) * (i === now ? 1 + 1.5 * nowK : 1);
       seg(x, 0, z, x, h * 0.4, z, w, c, k * 0.3);
       seg(x, h * 0.4, z, x, h * 0.8, z, w, c, k * 0.6);
       seg(x, h * 0.8, z, x, h * 0.97, z, w, c, k * 0.9);
@@ -276,18 +286,19 @@ export class CardsScene implements MvScene {
 
     // The armillary swings together over the ring, landing on the bar line halfway through.
     const openFrom = half - Math.max(0.9, beat * 1.6);
-    const open = clamp01((s - openFrom) / (half - openFrom));
+    const open = .34 + .66 * clamp01((s - openFrom) / (half - openFrom));
     const arm = this.arm;
     arm.group.position.set(0, ARM_Y, 0);
     arm.group.scale.setScalar(ARM_S);
-    arm.set({ turn: t * 0.35, beat: info.pos, bar: open >= 1 ? info.barPhase : 0, whirl: 0, open, align: 0, recede: 0, merge: 0, pulse: music.pulse('kick', t, 0.12), alpha: open > 0 ? 1 : 0 });
-    if (open > 0) arm.lines(L, 1.3 * px, 1, cam.position);
+    arm.set({ turn: t * 0.35, beat: info.pos, bar: open >= 1 ? info.barPhase : 0, whirl: 0, open, align: 0, recede: 0, merge: 0, pulse: music.pulse('kick', t, 0.12), alpha: .72 + .28 * eased });
+    arm.lines(L, 1.3 * px, 1, cam.position);
     L.commit(this.resolution, this.pixelRatio);
 
-    // The type: up from below and in, one after another (never slammed).
-    const A = this.aspect, x0 = -A + 0.26 - SHIFT * A;
+    // Start with a readable title at rest. Only the figures wait for the reveal.
+    const A = this.aspect, x0 = stacked ? -.84 * A : -A + .26 - SHIFT * A;
     const show = (m: Mesh, x: number, y: number, from: number, color: THREE.Color, k: number) => {
-      const p = smooth((s - from) / 0.6);
+      const base = from < half ? .78 : 0;
+      const p = base + (1 - base) * smooth((s - from) / .6);
       m.visible = p > 0.005;
       m.position.set(x, y - 0.03 * (1 - p), 0);
       m.material.color.copy(color).multiplyScalar(k);
@@ -303,7 +314,7 @@ export class CardsScene implements MvScene {
     y += lh - 0.12;
     if (this.sub) { rows.push([fit(this.sub), y, tFrom + 0.14, 0.6]); y -= 0.085; }
     rows.push([fit(this.artists), y, tFrom + 0.22, 0.62]);
-    const figY = y - 0.27, mid = (0 + 0.075 - (figY - 0.13)) / 2, dy = mid - 0.075 + 0.02;
+    const figY = y - 0.27, mid = (0 + 0.075 - (figY - 0.13)) / 2, dy = stacked ? 1.16 : mid - .075 + .02;
     for (const [m, yy, from, k] of rows) show(m, x0, yy + dy, from, paper, k);
     // The figures, in a row under it, each its value large and light over a small label (all smaller if the row
     // would run into the ring).

@@ -126,7 +126,11 @@ const fragmentShader = /* glsl */ `
     vec3 rim = gl_FrontFacing ? uPaper * 1.4 : mix(uSignal, uPaper, 0.3) * 1.6;
     // (The held shards carrying the words keep quiet: no rims, no kick, no sparkle to wash the type out.)
     col = mix(col, rim, (1.0 - smoothstep(0.0, 0.03 + 0.05 * uExplode + 0.04 * vLift, edge)) * min(1.0, uEdge + vLift * 0.8) * (1.0 - 0.9 * vHeld));
-    col *= 1.0 + uKick * uExplode * 0.4 * (1.0 - vHeld);
+    // A moving reflection links separate faces instead of illuminating the entire swarm at once.
+    float sheen = exp(-abs(vUv.y + .43*vUv.x - .67 - .47*sin(uTime*1.7)) * 23.);
+    float freeFace = uExplode * (1. - vHeld);
+    col *= 1. + freeFace * (-.46 + .42*vRand + .27*uKick);
+    col += mix(uSignal, uPaper, vRand) * sheen * freeFace * (.34 + .85*uKick);
     col += uPaper * step(0.94, fract(vRand * 91.7 + floor(uTime * 9.0) * 0.37)) * uHat * uExplode * 2.5 * (1.0 - vHeld);
     gl_FragColor = vec4(col, 1.0);
   }`;
@@ -262,7 +266,7 @@ export class Shatter implements MvScene {
     u.uHoldTilt.value = ['wall', 'wall-close', 'wall-dutch', 'wall-edge', 'wall-orbit', 'swarm-a', 'swarm-b', 'swarm-d'].includes(shot.variant) ? 0 : 1;
 
     const cam = this.camera;
-    const k = clamp01(ctx.shotT / Math.max(0.3, shot.end - shot.start));
+    const k = music.visual.progress(t, shot.start, shot.end);
     const random = rng(shot.seed);
     const sign = random() < 0.5 ? -1 : 1;
     let fov = 42, roll = 0;
@@ -303,8 +307,8 @@ export class Shatter implements MvScene {
         break;
       }
       case 'swarm-a': {
-        const a = info.pos * 0.11 * sign + random() * 6;
-        cam.position.set(Math.sin(a) * 15, 3 + Math.sin(info.pos * 0.2) * 2, Math.cos(a) * 15);
+        const pos = music.visual.position(t), a = pos * 0.11 * sign + random() * 6;
+        cam.position.set(Math.sin(a) * 15, 3 + Math.sin(pos * 0.2) * 2, Math.cos(a) * 15);
         fov = 55;
         break;
       }
@@ -324,9 +328,9 @@ export class Shatter implements MvScene {
         break;
       }
       default: {
-        const a = info.pos * 0.08 * sign;
+        const a = music.visual.position(t) * 0.08 * sign;
         // The words lying flat read the right way up from where the camera was as the shot began.
-        u.uHoldYaw.value = music.beatPos(shot.start) * 0.08 * sign;
+        u.uHoldYaw.value = music.visual.position(shot.start) * 0.08 * sign;
         cam.position.set(Math.sin(a) * 8, 26, Math.cos(a) * 8);
         fov = 50;
       }
@@ -341,7 +345,7 @@ export class Shatter implements MvScene {
 
     this.dust.material.opacity = 0.2 + hat * 0.5 + e * 0.2;
     this.dust.rotation.y = t * 0.02;
-    ctx.fx.bloom = 0.5 + energy * 0.35 + kick * 0.35 * e;
+    ctx.fx.bloom = .4 + energy * .24 + kick * .24 * e;
     ctx.fx.ca = kick * 0.7 * e;
     this.layer.update(ctx.lyrics, t, energy, rect.z, rect.w, undefined, undefined, undefined, ctx.aspect);
   }

@@ -73,9 +73,11 @@ void main() {
   vec3 pos = vec3(sin(pa) * r, h, -cos(pa) * r);
   vec4 mv = modelViewMatrix * vec4(pos, 1.0);
   gl_Position = projectionMatrix * mv;
-  float lit = 0.03 + 1.6 * v * v * v;
+  // Split the spiral into flutes with a brighter spine on a loud band.
+  float spine = pow(abs(cos(a * 6.)), 18.);
+  float lit = .037 + (1.2 + 1.32 * spine) * v * v * v;
   gl_PointSize = uScale * (0.012 + 0.03 * v) / -mv.z;
-  vCol = toneOf(band) * lit * fade * uGain;
+  vCol = mix(toneOf(band), vec3(1.), .26 * spine * v) * lit * fade * uGain;
   vA = 1.0;
 }`;
 }
@@ -230,7 +232,7 @@ export class Ripple implements MvScene {
   private pose(t: number, shot: Shot): void {
     const random = rng(shot.seed);
     const side = random() < 0.5 ? -1 : 1, phase = random() * 6.28;
-    const k = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start));
+    const k = this.init.music.visual.progress(t, shot.start, shot.end);
     const cam = this.camera;
     cam.up.set(0, 1, 0);
     if (shot.variant === 'face') {
@@ -246,7 +248,7 @@ export class Ripple implements MvScene {
       cam.lookAt(0, 0.35, 0);
       this.az = az;
     } else {
-      const az = phase * 0.3 - 0.45 + side * t * 0.05, el = 0.6, r = 8.8 - 0.8 * k;
+      const az = phase * 0.3 - 0.45 + side * this.init.music.visual.seconds(t) * 0.05, el = 0.6, r = 8.8 - 0.8 * k;
       cam.position.set(Math.sin(az) * Math.cos(el) * r, Math.sin(el) * r, Math.cos(az) * Math.cos(el) * r);
       cam.lookAt(0, -0.4, 0);
       this.az = az;

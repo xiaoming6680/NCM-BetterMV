@@ -24,7 +24,7 @@ const ARM = R * 1.22;
 const vertexShader = /* glsl */ `varying vec2 vP; void main() { vP = position.xy / ${R.toFixed(1)}; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
 const fragmentShader = /* glsl */ `
   uniform sampler2D uCover, uEnv;
-  uniform float uRot, uPlay, uNeedle, uKick, uGaps[${GAPS}], uTime;
+  uniform float uRot, uPlay, uNeedle, uKick, uGaps[${GAPS}], uTime, uAccentHit;
   uniform vec3 uInk, uPaper, uSignal, uAccent;
   varying vec2 vP;
   float hash(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -74,7 +74,13 @@ const fragmentShader = /* glsl */ `
       col += uSignal * 0.035 * played;
       float behind = mod(uNeedle - a + 6.2831853, 6.2831853);
       float trail = exp(-behind * 0.9);
-      col += uSignal * exp(-pow((r - uPlay) / 0.005, 2.0)) * (0.15 + 0.85 * trail) * (0.7 + 0.6 * uKick);
+      col += uSignal * exp(-pow(abs(r - uPlay) / 0.005, 2.0)) * (0.15 + 0.85 * trail) * (0.7 + 0.6 * uKick);
+      // The stylus catches two short brass glints on the groove. Leave the printed label alone.
+      float dist = abs(r - uPlay);
+      float stripe = abs(dist - 0.014) / max(0.0018, aw);
+      vec3 brass = mix(vec3(1.0,0.50,0.16), uPaper, 0.25);
+      col += brass * uAccentHit * grooved * exp(-stripe - behind * 1.05) * 1.9;
+      col += brass * (0.03 + 0.16 * uAccentHit) * lobe * grooved;
       // The bevelled rim.
       col += vec3(0.08) * smoothstep(0.985, 0.998, r);
     }
@@ -121,7 +127,7 @@ export class Vinyl implements MvScene {
       vertexShader, fragmentShader,
       uniforms: {
         uCover: { value: init.cover }, uEnv: { value: envTex }, uRot: { value: 0 }, uPlay: { value: START }, uNeedle: { value: 0 }, uKick: { value: 0 },
-        uGaps: { value: this.gaps }, uTime: { value: 0 },
+        uGaps: { value: this.gaps }, uTime: { value: 0 }, uAccentHit: { value: 0 },
         uInk: { value: palette.ink.clone() }, uPaper: { value: palette.paper.clone() }, uSignal: { value: palette.signal.clone() }, uAccent: { value: palette.accent.clone() },
       },
     });
@@ -198,9 +204,10 @@ export class Vinyl implements MvScene {
     u.uKick.value = kick;
     u.uTime.value = t;
     u.uNeedle.value = this.placeArm(play);
+    u.uAccentHit.value = Math.max(music.pulse('accent', t, 0.38), 0.62 * music.pulse('hat', t, 0.16));
 
     const random = rng(shot.seed);
-    const sk = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start));
+    const sk = music.visual.progress(t, shot.start, shot.end);
     const cam = this.camera;
     const side = random() < 0.5 ? -1 : 1;
     cam.up.set(0, 0, 1);
@@ -230,7 +237,7 @@ export class Vinyl implements MvScene {
     // The lens knocks in on each hit, as if the deck sat on the speaker (ballads half as hard).
     cam.fov -= (soft ? 0.8 : 1.6) * Math.min(1.2, Accents.of(music).sum(t, 1, age => punch(age, 0.18, 0.04)));
     // (A portrait frame: the record across it, so the words round the label stay in.)
-    cam.fov = fitFov(cam.fov, ctx.aspect);
+    cam.fov = fitFov(cam.fov, ctx.aspect, shot.variant === 'tilt' ? 1.49 : 1);
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
 

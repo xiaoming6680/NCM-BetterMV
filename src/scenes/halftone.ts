@@ -96,7 +96,7 @@ const fragmentShader = /* glsl */ `
     float v = uNeon > 0.5 ? lum : max(0.0, w.a - lum);
     tint = w.rgb / max(w.a, 1e-3);
     float radius = sqrt(clamp(v, 0.0, 1.0)) * 0.64 * cell * (1.0 + uKick * 0.15);
-    return smoothstep(radius + 0.8, radius - 0.8, length(px - centre));
+    return 1.0 - smoothstep(radius - .8, radius + .8, length(px - centre));
   }
   void main() {
     vec2 px = vUv * uRes;
@@ -108,8 +108,11 @@ const fragmentShader = /* glsl */ `
     vec3 col;
     if (uNeon > 0.5) {
       // Light on ink: the screens add up like glowing phosphor, flaring where a note or a hit is being printed.
-      float flare = 1.0 + 1.1 * smoothstep(0.03, 0.3, specAt(px).y) * uSpecOn;
-      col = uInk + (uPaper * k * 0.5 + uSig * s * 1.1 + uAcc * a * 0.85) * flare + tint * w;
+      float rise = smoothstep(.03, .3, specAt(px).y) * uSpecOn;
+      // Keep the three inks separate when all three screens light up on a hit.
+      vec3 ink = uPaper * k * .56 + uSig * s + uAcc * a * .82;
+      ink *= .94 + 1.32 * rise;
+      col = uInk + ink / (1. + .49 * max(ink.r, max(ink.g, ink.b))) * (1. - .85*w) + tint*w;
     } else {
       // Ink on paper: each screen multiplies over the paper, overprinting where they meet.
       col = uPaper;
@@ -236,7 +239,7 @@ export class Halftone implements MvScene {
     const u = this.quad.material.uniforms;
     const info = music.at(t);
     const random = rng(shot.seed);
-    const k = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start));
+    const k = music.visual.progress(t, shot.start, shot.end);
     const kick = this.neon ? music.pulse('kick', t, 0.12) : music.pulse('kick', t, 0.3) * 0.4;
     // Ruling: one of three per bar (a fixed number of cells down the frame, so it reads the same at any size).
     const rulings = [70, 52, 90];
@@ -267,7 +270,7 @@ export class Halftone implements MvScene {
     this.camera.position.set(0, 0, 10);
     this.camera.lookAt(0, 0, 0);
     this.camera.updateMatrixWorld();
-    ctx.fx.bloom = this.neon ? 0.55 + kick * 0.3 : 0.05;
+    ctx.fx.bloom = this.neon ? .31 + kick * .18 : 0.05;
     ctx.fx.vignette = this.neon ? 0.45 : 0.15;
     ctx.fx.grain = this.neon ? 0.04 : 0.02;
     // Each line lies on the cover where the view was as it began (a ballad's column to one side), and the move carries

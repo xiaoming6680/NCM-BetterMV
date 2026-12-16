@@ -132,21 +132,18 @@ export class Tunnel implements MvScene {
 
   /**
    * Camera distance along the path. The tempo sets the pace: exactly one major frame (four frames) passes per
-   * beat, so a faster song runs a faster tunnel. Pulse lunges at the start of each beat and eases into the next
-   * frame (hold, then snap — harder when the music is louder); ballad glides at a steady speed.
+   * beat. A small surge peaks on each beat without braking to a near-stop between frames.
    */
   private travel(t: number, drive: number): number {
-    const pos = this.init.music.beatPos(t);
-    if (this.soft) return pos * this.speed;
-    const i = Math.floor(pos), ph = pos - i;
-    const lunge = 1 - Math.pow(1 - ph, 3 + drive * 4);
-    return (i + lerp(ph, lunge, 0.35 + 0.55 * drive)) * S * 4;
+    const pos = this.init.music.visual.position(t);
+    const surge = this.soft ? 0 : (.015 + .025 * drive) * Math.sin(2 * Math.PI * pos);
+    return (pos + surge) * this.speed;
   }
 
   update(ctx: FrameCtx): void {
     const { t, music, shot } = ctx;
     const info = music.at(t);
-    const beat = 60 / Math.max(40, info.bpm);
+    const beat = music.visual.beatDuration(t);
     const section = shot.section;
     const energy = section.energy;
     const next = music.a.sections[shot.sectionIndex + 1];
@@ -174,7 +171,7 @@ export class Tunnel implements MvScene {
     cam.up.copy(cb.u);
     cam.lookAt(center(sCam + 7, new THREE.Vector3()));
     // The roll camera keeps turning: the words turn with it (below) and read level instead of going round with the tunnel.
-    const spin = shot.variant === 'roll' ? (t - shot.start) * (this.soft ? 0.15 : 0.6) * sign : 0;
+    const spin = shot.variant === 'roll' ? (music.visual.seconds(t) - music.visual.seconds(shot.start)) * (this.soft ? 0.15 : 0.6) * sign : 0;
     cam.rotateZ(0.025 * Math.sin(t * 0.9) + spin + 0.5 * Math.pow(whip, 3));
     cam.fov = FOV + 8 * whip * whip + build * 8 - (this.soft ? 1.5 : 3) * punch(Accents.of(music).sinceBar(t), beat / 6, Math.min(0.06, 0.12 * beat));
     cam.updateProjectionMatrix();
@@ -246,18 +243,26 @@ export class Tunnel implements MvScene {
       }
       // Walls: rails and zigzag diagonals to the previous frame, faint, lit by the shock ring.
       if (prevOk) {
-        const wc = c * (0.08 + 1.4 * sh) * (this.soft ? 0.5 : 1);
+        const wc = c * (0.12 + 1.15 * sh) * (this.soft ? 0.5 : 1);
         const step = this.soft ? 6 : 1;
         for (let k = 0; k < n; k += step) {
           const a = ring[k], p0 = prev[k], p1 = prev[(k + 1) % n];
           L.seg(a.x, a.y, a.z, p0.x, p0.y, p0.z, w * 0.5, col[0] * wc, col[1] * wc, col[2] * wc);
+          // On the outside of each bend the kick illuminates a pair of solid fins.
+          if (!this.soft && (i + k * 2) % 6 < 2 && sh > .05) {
+            P.copy(a).lerp(ring[(k + 1) % n], .085);
+            Q.copy(p0).lerp(p1, .085);
+            L.seg(P.x, P.y, P.z, Q.x, Q.y, Q.z, w * 4.6, this.far[0] * wc, this.far[1] * wc, this.far[2] * wc);
+          }
           if (!this.soft) L.seg(a.x, a.y, a.z, p1.x, p1.y, p1.z, w * 0.4, col[0] * wc * 0.6, col[1] * wc * 0.6, col[2] * wc * 0.6);
         }
       }
       // Comets: three bright dashes running round the frames, spiralling into the distance.
       if (d < 14) {
         for (let q = 0; q < 3; q++) {
-          const ph = (comet + q / 3 + d * 0.02) % 1;
+          // Transitions can sample the incoming shot before its start.
+          const turn = comet + q / 3 + d * 0.02;
+          const ph = turn - Math.floor(turn);
           const pos = ph * n, e = Math.floor(pos) % n, x = pos - Math.floor(pos);
           P.copy(ring[e]).lerp(ring[(e + 1) % n], x);
           Q.copy(ring[e]).lerp(ring[(e + 1) % n], Math.min(1, x + 0.12 * (this.soft ? 0.5 : 1)));

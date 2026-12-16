@@ -34,8 +34,10 @@ varying vec3 vPos;
 const vec3 INK = ${v3(p.ink.clone().multiplyScalar(0.25))}, RIM = ${v3(hue(p.signal))}, ACC = ${v3(hue(p.accent))};
 void main() {
   vec3 v = normalize(uCam - vPos), n = normalize(vN);
-  float f = pow(1.0 - max(dot(n, v), 0.0), 2.5);
-  vec3 col = INK + mix(ACC, RIM, f) * f * (0.6 + 0.8 * uGlow) + ACC * 0.08 * uGlow;
+  float f = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 2.5);
+  float light = clamp(dot(n, normalize(vec3(-0.4,0.8,0.5))), 0.0, 1.0);
+  vec3 col = INK + mix(ACC, RIM, f) * f * (0.72 + 0.78 * uGlow);
+  col += ACC * (0.045 + 0.08 * uGlow) * light * light;
   gl_FragColor = vec4(col, 1.0);
 }`;
 }
@@ -76,6 +78,7 @@ export class Orb implements MvScene {
   private pixelRatio = 1;
   private readonly soft: boolean;
   private az = 0;
+  private eye = new THREE.Vector3();
 
   constructor(private init: SceneInit, look: 'pulse' | 'ballad' = 'pulse') {
     this.soft = look === 'ballad';
@@ -118,6 +121,8 @@ export class Orb implements MvScene {
     const dg = new THREE.BufferGeometry();
     dg.setAttribute('position', new THREE.BufferAttribute(dust, 3));
     const dots = new THREE.Points(dg, new THREE.PointsMaterial({ color: palette.paper.clone().multiplyScalar(0.35), size: 1.6, sizeAttenuation: false, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    // Both waveforms pass behind the opaque core. The two hemispheres used to add together.
+    this.needles.mesh.material.depthTest = this.rings.mesh.material.depthTest = true;
     this.scene.add(this.core, this.needles.mesh, this.rings.mesh, dots);
 
     const ev = this.soft ? Array.from(music.downbeats, d => [d, 0.5] as [number, number]) : music.a.hits.kick.filter(h => h[1] > 0.4);
@@ -149,10 +154,11 @@ export class Orb implements MvScene {
   private pose(t: number, shot: Shot): void {
     const random = rng(shot.seed);
     const side = random() < 0.5 ? -1 : 1, phase = random() * 6.28;
-    const k = clamp01((t - shot.start) / Math.max(0.5, shot.end - shot.start));
+    const k = this.init.music.visual.progress(t, shot.start, shot.end);
     let r: number, el: number;
-    const az = phase + side * t * 0.07;
-    if (shot.variant === 'close') { r = 4.0 - 0.4 * k; el = 0.1 + 0.05 * Math.sin(t * 0.3); }
+    const clock = this.init.music.visual.seconds(t);
+    const az = phase + side * clock * 0.07;
+    if (shot.variant === 'close') { r = 4.0 - 0.4 * k; el = 0.1 + 0.05 * Math.sin(clock * 0.3); }
     else if (shot.variant === 'wide') { r = 11 - 0.8 * k; el = 0.32; }
     else { r = 7.2 - 0.6 * k; el = 0.18; }
     const cam = this.camera;
@@ -181,20 +187,23 @@ export class Orb implements MvScene {
     // The needles, in the urchin's own turning frame.
     const N = this.needles;
     N.clear();
-    const reach = (loud ? 1.6 : 1.25) * (1 + 0.25 * kick), gain = (0.75 + 0.4 * clamp01(sec.energy ?? 0.5)) * (loud ? 0.7 : 1);
+    const reach = (loud ? 1.32 : 1.06) * (1 + 0.19 * kick), gain = 0.62 + 0.22 * clamp01(sec.energy);
+    this.needles.mesh.rotation.set(0, t * 0.18, 0.25);
+    this.eye.copy(this.camera.position).normalize().applyQuaternion(this.needles.mesh.quaternion.clone().invert());
     for (let i = 0; i < NEEDLES; i++) {
       const b = this.bandOf[i], b0 = Math.floor(b), f = b - b0;
       const lv = this.lev[b0] * (1 - f) + this.lev[Math.min(NB - 1, b0 + 1)] * f;
       const v = Math.max(0, (lv - 0.2) / 0.8) * this.jitter[i];
-      const len = 0.03 + reach * Math.pow(v, 1.6);
       const x = this.dirs[i * 3], y = this.dirs[i * 3 + 1], z = this.dirs[i * 3 + 2];
-      const r0 = RC, r1 = RC + len * 0.5, r2 = RC + len, col = this.tone[b0], e = (0.15 + 1.4 * v * v) * gain;
-      N.seg(x * r0, y * r0, z * r0, x * r1, y * r1, z * r1, 1.3, col.r * e * 0.25, col.g * e * 0.25, col.b * e * 0.25);
-      N.seg(x * r1, y * r1, z * r1, x * r2, y * r2, z * r2, 1.4, col.r * e, col.g * e, col.b * e);
+      const facing = x * this.eye.x + y * this.eye.y + z * this.eye.z;
+      const limb = Math.max(0, 1 - facing * facing);
+      const len = 0.035 + reach * v * v / (0.86 + 0.28 * v) * (0.76 + 0.24 * Math.cos(y * 38));
+      const r0 = RC, r1 = RC + len * 0.86, r2 = RC + len, col = this.tone[b0];
+      const e = (0.055 + 0.72 * v * v) * gain * (0.02 + 0.98 * limb * limb * limb);
+      N.seg(x * r0, y * r0, z * r0, x * r1, y * r1, z * r1, 0.85, col.r * e * 0.18, col.g * e * 0.18, col.b * e * 0.18);
+      N.seg(x * r1, y * r1, z * r1, x * r2, y * r2, z * r2, 1.15, col.r * e, col.g * e, col.b * e);
     }
     N.commit(this.resolution, this.pixelRatio);
-    this.needles.mesh.rotation.y = t * 0.18;
-    this.needles.mesh.rotation.z = 0.25;
     const swell = 1 + 0.07 * kick;
     this.needles.mesh.scale.setScalar(swell);
     this.core.scale.setScalar(swell);
@@ -236,7 +245,7 @@ export class Orb implements MvScene {
 
     this.orbit.update(ctx.lyrics, t, sec.energy, () => this.az, this.camera);
 
-    ctx.fx.bloom = this.soft ? 0.5 : loud ? 0.45 : 0.6;
+    ctx.fx.bloom = this.soft ? 0.26 : 0.21 + 0.05 * kick;
     ctx.fx.vignette = 0.6;
     ctx.fx.grain = 0.03;
   }

@@ -218,7 +218,7 @@ export class Drive implements MvScene {
   /** Distance along the tube: a cruise of `perBeat` units a beat since the section began, plus the kicks' surges. */
   private travel(t: number, from: number, perBeat: number): number {
     const m = this.init.music;
-    let s = perBeat * (m.beatPos(t) - m.beatPos(from));
+    let s = perBeat * (m.visual.position(t) - m.visual.position(from));
     for (let i = lastIndex(this.kicks, t); i >= 0 && this.kicks[i] >= from; i--) s += SURGE * TAU * surge(t - this.kicks[i], TAU * 0.4);
     return s;
   }
@@ -276,7 +276,7 @@ export class Drive implements MvScene {
     cam.lookAt(center(sCam + 7, this.tmp));
     // The roll camera keeps turning, half a radian a second: the signs turn with it (below) and read level — hung
     // in the tube they were upside down six seconds into the shot.
-    const spin = shot.variant === 'roll' ? (t - shot.start) * 0.5 * sign : 0;
+    const spin = shot.variant === 'roll' ? (music.visual.seconds(t) - music.visual.seconds(shot.start)) * 0.5 * sign : 0;
     cam.rotateZ(0.03 * Math.sin(u * 2.1) + snareP * 0.05 + spin);
     cam.fov = FOV + 12 * Math.exp(-u / 0.12) + 10 * kick;
     cam.updateProjectionMatrix();
@@ -363,7 +363,15 @@ export class Drive implements MvScene {
       const lw = clamp(3.6 / d, 0.7, 2.0), I = fogM * 0.9 * (1 + 0.6 * sh) * wt;
       const rails = (ks: number[]) => { for (const k of ks) seg(j, k, j + 1, k, lw * 0.9, base, I); };
       switch (wd) {
-        case 'well': rails([6, 18, 30, 42]); break; // the rounded square's corners
+        case 'well':
+          rails([6, 18, 30, 42]);
+          if ((i % 8 + 8) % 8 < 3) {
+            for (let k = 0; k < P; k += 12) {
+              seg(j, k, j + 1, k, lw * 3.6, this.shock, I * (.48 + sh));
+              seg(j, k + 1, j + 1, k + 1, lw, this.white, I * .75);
+            }
+          }
+          break; // the rounded square's corners
         case 'triangle': rails([12, 28, 44]); break; // its three corners, apex up
         case 'hangar':
           rails([0, 8, 16, 24, 32, 40]);
