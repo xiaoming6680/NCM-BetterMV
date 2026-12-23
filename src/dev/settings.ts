@@ -16,6 +16,25 @@ import { Pill } from '../plugin/pill.ts';
 void checkPack();
 
 const store = 'bettermv-settings-dev';
+// settings.html has no BetterNCM file service. Keep only its test font copies in this origin.
+const devFonts = () => caches.open('bettermv-settings-fonts');
+function keyForFont(path: string) {
+  const file = path.match(/\\fonts\\([0-9a-f]{32}\.font)$/);
+  if (!file) throw new Error('Only font imports are available in the settings demo');
+  return '/dev-fonts/' + file[1];
+}
+(window as any).betterncm = {
+  app: { getDataPath: async () => 'dev' },
+  fs: {
+    exists: async (path: string) => path.endsWith('\\BetterMV') || path.endsWith('\\fonts'),
+    readFile: async (path: string) => (await (await devFonts()).match(keyForFont(path)))?.blob() ?? new Blob(),
+    writeFile: async (path: string, blob: Blob) => {
+      await (await devFonts()).put(keyForFont(path), new Response(blob));
+      return true;
+    },
+    remove: async (path: string) => (await devFonts()).delete(keyForFont(path)),
+  },
+};
 const saved = (): Record<string, unknown> => { try { return JSON.parse(localStorage.getItem(store) || '{}'); } catch { return {}; } };
 (window as any).plugin = {
   pluginPath: '',
@@ -120,8 +139,8 @@ if (params.has('mv')) {
   // Each host shows a state of the song cache: found (the dark one is the README's picture), none found, NetEase not
   // found yet.
   const caches: Record<string, string | null | undefined> = { light: 'E:/NetEaseCache/Cache', dark: 'D:/CloudMusic/Cache', bncm: undefined, narrow: null };
+  const config = loadConfig();
   for (const id of ['light', 'dark', 'bncm', 'narrow']) {
-    const config = loadConfig();
     document.getElementById(id)!.append(settingsView(config, c => console.log('config', JSON.stringify(c)), sketch, false, undefined, {}, {
       cacheDir: () => Promise.resolve(caches[id]),
     }));

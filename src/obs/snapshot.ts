@@ -15,6 +15,8 @@ const MAGIC = 0x31564d42; // "BMV1", little-endian
 /** How the MV is arranged, as the MV page plans it (src/plugin/main.ts plan). */
 export interface ObsPlan {
   lyricFont: import('../render/text.ts').FontPreset;
+  /** Opaque id only. A custom face is read separately from the local server. */
+  customFontId?: string;
   wordEffects: boolean;
   musicLayer?: boolean;
   style: StyleId | 'auto';

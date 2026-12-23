@@ -6,7 +6,7 @@
 // drawing its own MV page meanwhile. It ends itself when NetEase closes.
 //
 // Built with the C# compiler of .NET Framework 4.x, which every Windows 10/11 has (C# 5: no string interpolation, no ?.):
-//   %WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -optimize -target:winexe -out:bettermv-obs.exe BetterMVObs.cs
+//   %WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe -nologo -optimize -target:winexe -r:System.Web.Extensions.dll -out:bettermv-obs.exe BetterMVObs.cs
 // (scripts/pack-plugin.ps1, scripts/install-plugin.ps1). Run: bettermv-obs.exe --port 32109 --root <plugin folder>
 // --key <secret> --version <plugin version> [--watch cloudmusic]
 using System;
@@ -16,7 +16,9 @@ using System.IO;
 using System.Net;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
+using System.Web.Script.Serialization;
 
 [assembly: AssemblyTitle("BetterMV OBS")]
 [assembly: AssemblyDescription("BetterMV 的 OBS 输出：在本机为 OBS 浏览器源提供 MV 画面")]
@@ -39,6 +41,7 @@ static class BetterMVObs {
   static readonly Dictionary<string, byte[]> songs = new Dictionary<string, byte[]>();
   static readonly List<string> songOrder = new List<string>();
   static string state;
+  static string fontId;
   /** What the pages reported going wrong (newest last), for the plugin's settings and for finding out why. */
   static readonly List<string> log = new List<string>();
   const int KeepLog = 12;
@@ -122,7 +125,7 @@ static class BetterMVObs {
       var lines = new List<string>();
       foreach (var l in log) lines.Add(Quote(l));
       return "{\"app\":" + Quote(App) + ",\"version\":" + Quote(version) + ",\"port\":" + port + ",\"pages\":" + pages.Count +
-        ",\"visible\":" + visible + ",\"obs\":" + obs + ",\"songs\":[" + string.Join(",", keys.ToArray()) + "],\"log\":[" + string.Join(",", lines.ToArray()) + "]}";
+        ",\"customFonts\":true,\"visible\":" + visible + ",\"obs\":" + obs + ",\"songs\":[" + string.Join(",", keys.ToArray()) + "],\"log\":[" + string.Join(",", lines.ToArray()) + "]}";
     }
   }
 
@@ -167,6 +170,55 @@ static class BetterMVObs {
     return origin == "http://127.0.0.1:" + port || origin == "http://localhost:" + port;
   }
 
+  // Only the plan from a keyed /api/state may select a file. Never interpret a URL or header as a path.
+  class State { public FontPlan plan { get; set; } }
+  class FontPlan { public string lyricFont { get; set; } public string customFontId { get; set; } }
+  static string StateFont(string json) {
+    try {
+      var data = new JavaScriptSerializer().Deserialize<State>(json);
+      var plan = data == null ? null : data.plan;
+      if (plan != null && plan.lyricFont == "custom" && Regex.IsMatch(plan.customFontId ?? "", @"\A[0-9a-f]{32}\z"))
+        return plan.customFontId;
+    } catch (ArgumentException) { } catch (InvalidOperationException) { }
+    return null;
+  }
+
+  static void CustomFont(HttpListenerRequest q, HttpListenerResponse r) {
+    // A same-origin fetch can set this header. A cross-site page would need a CORS preflight, which we refuse.
+    var origin = q.Headers["Origin"];
+    var site = q.Headers["Sec-Fetch-Site"];
+    if (q.HttpMethod != "GET" || (origin != null && origin != q.Url.GetLeftPart(UriPartial.Authority)) ||
+        (site != null && site != "same-origin") || q.Headers["x-bmv-font"] == null) {
+      Text(r, 403, "forbidden");
+      return;
+    }
+    string id;
+    lock (gate) id = fontId;
+    if (id == null || id != q.Headers["x-bmv-font"]) { Text(r, 404, "not found"); return; }
+    // This executable is the copy in <data>\BetterMV\obs. Imported fonts are outside the static plugin assets.
+    var dir = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "fonts"));
+    var file = Path.Combine(dir, id + ".font");
+    FileStream stream;
+    try {
+      if (((File.GetAttributes(dir) | File.GetAttributes(file)) & FileAttributes.ReparsePoint) != 0) {
+        Text(r, 404, "not found");
+        return;
+      }
+      stream = File.OpenRead(file);
+    } catch (IOException) { Text(r, 404, "not found"); return; }
+      catch (UnauthorizedAccessException) { Text(r, 404, "not found"); return; }
+    using (stream) {
+      if (stream.Length == 0 || stream.Length > 32 * 1024 * 1024) { Text(r, 404, "not found"); return; }
+      r.Headers["Cache-Control"] = "no-store";
+      r.Headers["Cross-Origin-Resource-Policy"] = "same-origin";
+      r.Headers["X-Content-Type-Options"] = "nosniff";
+      r.ContentType = "application/octet-stream";
+      r.ContentLength64 = stream.Length;
+      stream.CopyTo(r.OutputStream);
+      r.Close();
+    }
+  }
+
   static void Handle(HttpListenerContext ctx) {
     var q = ctx.Request;
     var r = ctx.Response;
@@ -189,7 +241,8 @@ static class BetterMVObs {
       if (q.HttpMethod != "POST" || key.Length == 0 || q.Headers["x-bmv-key"] != key) { Text(r, 403, "forbidden"); return; }
       if (path == "/api/state") {
         var s = Encoding.UTF8.GetString(Body(q)).Replace("\r", "").Replace("\n", " ");
-        lock (gate) state = s;
+        var selected = StateFont(s);
+        lock (gate) { state = s; fontId = selected; }
         Broadcast("event: state\ndata: " + s + "\n\n");
         Json(r, "{}");
         return;
@@ -217,6 +270,7 @@ static class BetterMVObs {
       Text(r, 403, "forbidden");
       return;
     }
+    if (path == "/custom-font") { CustomFont(q, r); return; }
     if (path == "/events") {
       var page = new Page { Id = Arg(q, "id") ?? "", Obs = Arg(q, "obs") == "1", Visible = Arg(q, "visible") != "0", Response = r };
       r.ContentType = "text/event-stream; charset=utf-8";

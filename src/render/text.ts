@@ -29,10 +29,33 @@ export const PRESETS = {
   mashan: '"BMV MaShan", "Ma Shan Zheng", ' + KAI_STACK,
   kuaile: '"BMV KuaiLe", "ZCOOL KuaiLe", ' + CJK_STACK,
 };
-export type FontPreset = 'scene' | keyof typeof PRESETS;
+export type FontPreset = 'scene' | 'custom' | keyof typeof PRESETS;
 export function fontPreset(id: unknown): FontPreset {
-  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(PRESETS, id) ? id as FontPreset : 'scene';
+  return typeof id === 'string' && (id === 'custom' || Object.prototype.hasOwnProperty.call(PRESETS, id)) ? id as FontPreset : 'scene';
 }
+export const MAX_FONT_BYTES = 32 * 1024 * 1024;
+export function validFontId(id: unknown): id is string {
+  return typeof id === 'string' && /^[0-9a-f]{32}$/.test(id);
+}
+
+// A different family per import keeps canvas and the texture cache in sync even for two files of the same name.
+// Never use a filename, font metadata or user-supplied CSS as a family name.
+let customFace: FontFace | null = null;
+export async function loadCustomFace(id: string, data: ArrayBuffer): Promise<FontFace> {
+  if (!validFontId(id) || !data.byteLength || data.byteLength > MAX_FONT_BYTES) throw new Error('字体文件无效');
+  return new FontFace('BMV-' + id, data).load();
+}
+export function useCustomFace(face: FontFace | null): void {
+  if (face === customFace) return;
+  if (face) document.fonts.add(face);
+  if (customFace) document.fonts.delete(customFace);
+  customFace = face;
+}
+/** A replaced preview may still be in use by an export until the next plan. */
+export function releasePreview(face: FontFace): void {
+  if (face !== customFace) document.fonts.delete(face);
+}
+export const customStack = (face: FontFace) => `"${face.family}", ${CJK_STACK}`;
 // One player per page. The OBS page receives the same choice in its plan.
 let lyricFace: FontPreset = 'scene';
 export function setLyricFont(id: FontPreset): void { lyricFace = fontPreset(id); }
@@ -78,12 +101,8 @@ export const BUNDLED = {
 };
 const facesAdded = new Set<string>();
 const loadingFaces = new Map<string, Promise<void>>();
-export function bundledReady(id: Exclude<FontPreset, keyof typeof LOCAL_FONTS | 'scene'>): boolean {
-  return facesAdded.has(BUNDLED[id].family);
-}
-
 /**
- * Loads the scene fonts and the selected preset (all presets for the font picker), from a URL base (dev) or a file reader (the plugin, which can't use URLs). A face that
+ * Loads the scene fonts and the selected legacy preset, from a URL base (dev) or a file reader (the plugin, which can't use URLs). A face that
  * can't be read leaves the others in place; the first failure is thrown once the rest are done.
  */
 export async function loadFonts(source: string | ((file: string) => Promise<ArrayBuffer>), selected?: FontPreset): Promise<void> {
@@ -154,12 +173,14 @@ export function lyricTexture(text: string, face: Face, px = 160, halo: Halo = 'd
 export function textTexture(text: string, face: Face, px = 160, halo: Halo = 'dark', vertical = false, preset: FontPreset = 'scene'): TextTexture {
   // The condensed voice is set in capitals wherever it is used (CJK is unchanged by it).
   if (face === 'condensed' || face === 'condensedBlack') text = text.toUpperCase();
-  const key = preset + '|' + face + '|' + px + '|' + halo + '|' + (vertical ? 'v|' : '') + text;
+  if (preset === 'custom' && !customFace) preset = 'scene';
+  const key = (preset === 'custom' ? customFace!.family : preset) + '|' + face + '|' + px + '|' + halo + '|' + (vertical ? 'v|' : '') + text;
   const hit = cache.get(key);
   if (hit) return hit;
   const cjk = hasCjk(text);
   const pair = preset === 'scene' ? PAIRED[face] : undefined;
-  const font = preset !== 'scene' ? `${preset === 'pingfang' ? Math.min(600, CJK_WEIGHT[face]) : 400} ${px}px ${PRESETS[preset]}`
+  const font = preset === 'custom' ? `400 ${px}px ${customStack(customFace!)}`
+    : preset !== 'scene' ? `${preset === 'pingfang' ? Math.min(600, CJK_WEIGHT[face]) : 400} ${px}px ${PRESETS[preset]}`
     : isSerif(face) ? `${CJK_WEIGHT[face]} ${px}px ${SERIF_STACK}`
     : cjk && !pair ? `${CJK_WEIGHT[face]} ${px}px ${CJK_STACK}` : `${px}px ${LATIN[face]}, ${pair?.cjk ?? CJK_STACK}`;
   const canvas = document.createElement('canvas');

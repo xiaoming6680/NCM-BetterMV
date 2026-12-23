@@ -12,6 +12,7 @@ src/plugin/obs.ts  ──POST /api/song/<文件>──▶ 内存里留 2 首  �
                    ──POST /api/state──────▶ 广播 SSE        ──event: state──▶   按时间戳外推，渲染
                    ◀─GET /api/status（带密钥，2 s）─ 连接数、可见数  ◀──/events、/presence── 连上、在 OBS 里是否显示
                                             /、/obs.js、/fonts/ ← 插件文件夹的 obs\、fonts\
+                                            /custom-font ← 当前选中的自定义字体（仅本机同源读取）
 ```
 
 ### 为什么要本机服务
@@ -24,12 +25,12 @@ src/plugin/obs.ts  ──POST /api/song/<文件>──▶ 内存里留 2 首  �
 
 ### 本机服务（`src/obs/helper/BetterMVObs.cs`）
 
-- C# 5，用 Windows 10/11 自带的 .NET Framework 4.x 编译器编成约 12 KB 的无窗口程序（`scripts/build-obs.ps1`）。HttpListener 只监听 `127.0.0.1` 和 `localhost`，不需要管理员权限。
+- C# 5，用 Windows 10/11 自带的 .NET Framework 4.x 编译器编成无窗口程序（`scripts/build-obs.ps1`）。HttpListener 只监听 `127.0.0.1` 和 `localhost`，不需要管理员权限。
 - 连续两次检查不到 `cloudmusic` 进程后自行退出。
 
 ### 启动与管理（`src/plugin/obs.ts`）
 
-- 先请求 `/api/status`：同版本的服务在运行就直接用（网易云在它退出前重新打开）；版本不同先让它退出再换；端口被别的程序占用则报错，端口可在设置中改。
+- 先请求 `/api/status`。同版本且支持自定义字体的服务可以直接复用。版本不同或旧服务没有返回 `customFonts: true` 时先让它退出再换。端口被别的程序占用时会报错，可在设置中改端口。
 - 程序从插件文件夹复制到 `<数据目录>\BetterMV\obs\bettermv-obs.exe` 再运行：BetterNCM 每次启动都重新解压插件文件夹，而运行中的程序文件被占用。
 - 用 `app.exec` 直接启动，不经 `cmd`（与对齐包启动 `pythonw` 相同，路径写法见 [CLIENT.md](CLIENT.md) 的“BetterNCM 的文件接口”）。服务消失后自动重启；首次启动失败时 2 s 后重新复制并启动一次（旧服务退出时程序文件和端口可能还被占用）。
 - 设置里的地址能拖进 OBS（`src/plugin/obsSettings.ts`）：地址是一个 `draggable` 的 `div`，`dragstart` 里把 `地址?layer-name=BetterMV` 同时写进 `text/uri-list` 和 `text/plain`，OBS 据此建一个同画布尺寸、名为 BetterMV 的浏览器源。它不能是 `<a>`：网易云自己的样式给链接设了 `-webkit-user-drag: none`，盖过 `draggable` 带来的 `element`，在 `<a>` 上 `dragstart` 根本不触发（地址“拖不动”的原因）；元素上另写了 `-webkit-user-drag: element`，不依赖页面的样式。用自己编的一个小窗口接住真实的鼠标拖放验证过：收到 `UnicodeText`、`UniformResourceLocator(W)`、`text/x-moz-url`、`FileGroupDescriptorW`，内容是该地址，和从浏览器里拖一个链接出去一样；没有拖进真的 OBS（会改动用户的场景集合）。
@@ -42,6 +43,13 @@ src/plugin/obs.ts  ──POST /api/song/<文件>──▶ 内存里留 2 首  �
 - `/events`、`/presence`、`/log`、`/song/` 只接受同源（OBS 页自己）或不带 Origin 的请求，防止别的网页冒充“可见的 OBS 页”让 MV 页停渲染。
 - 静态文件只从插件文件夹的 `obs\`、`fonts\` 取，路径比较带分隔符。
 
+### 自定义歌词字体
+
+- 当前计划的 `lyricFont` 为 `custom` 时，`customFontId` 是 32 位小写十六进制随机编号。状态里没有原文件名、路径或字体内容。旧版 OBS 浏览器源在插件升级后需要刷新一次才能加载新脚本。
+- OBS 页同源请求 `GET /custom-font`，用 `x-bmv-font` 请求头传编号。服务只按已验证密钥的最新计划查找 `<数据目录>\BetterMV\fonts\<编号>.font`，请求中的编号只用于核对。切换字体后旧编号失效。接口拒绝跨源、缺少请求头和非 GET 的请求，不开放 CORS，也不缓存响应。目录或文件为重解析点、文件为空或超过 32 MiB 时拒绝读取。
+- 字体和歌曲并行读取。切换自定义字体时，等新字体验证完成后再重建歌词。缺少文件、字体损坏或读取超时会回到“随场景”，直播画面不显示错误。服务断开后页面自动重连。
+- 在 Windows 运行 `node --experimental-transform-types --test tools/obs-font.test.ts` 可用临时目录和独立端口检查服务的读取限制，无需启动网易云或 OBS。
+
 ### 歌曲数据（`src/obs/snapshot.ts`）
 
 - 协议版本 3。格式：`"BMV1"`、头长度（u32）、JSON 头（`PreparedSong`：类型化数组、`THREE.Color`、风格，非有限数字换成标记）、对齐到 8 字节，然后是各类型化数组的字节（各自 8 字节对齐）。封面纹理换成 JPEG data URL 放在头里，调色板和封面像素原样传。
@@ -51,7 +59,7 @@ src/plugin/obs.ts  ──POST /api/song/<文件>──▶ 内存里留 2 首  �
 
 ### 状态
 
-- 内容：正在播的歌（名称、歌手、封面地址，供等待画面）、歌曲文件名（服务里已有时才填）、计划（单曲覆盖后的风格、歌词字体预设、关键词动效开关、关掉的场景和画风、这首歌的歌词延迟、种子）、网易云播放秒数及当时的 `Date.now()`、是否在播、画面延迟。
+- 内容：正在播的歌（名称、歌手、封面地址，供等待画面）、歌曲文件名（服务里已有时才填）、计划（单曲覆盖后的风格、歌词字体及可选的自定义字体编号、关键词动效开关、关掉的场景和画风、这首歌的歌词延迟、种子）、网易云播放秒数及当时的 `Date.now()`、是否在播、画面延迟。
 - 状态变化或时间跳变超过 0.3 s（跳转）时立即发送，播放中每秒补发。驱动来自 PlayProgress 事件而非定时器：窗口最小化后定时器会被压到一分钟一次。
 
 ### 种子

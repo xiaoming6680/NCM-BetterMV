@@ -27,7 +27,7 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const winPath = (p: string) => p.replace(/\//g, '\\').replace(/\\\.(?=\\)/g, '').replace(/\\+$/, '');
 
 /** The server's status: how it stands only when asked with its key (pages and songs say what is playing). */
-interface ServerStatus { app: string; version: string; pages?: number; visible?: number; obs?: number; songs?: string[] }
+interface ServerStatus { app: string; version: string; customFonts?: boolean; pages?: number; visible?: number; obs?: number; songs?: string[] }
 
 class ObsOutput {
   status: ObsStatus = { kind: 'off', url: `http://127.0.0.1:${OBS_PORT}/`, pages: 0, visible: 0, obs: 0 };
@@ -97,7 +97,8 @@ class ObsOutput {
     try {
       let s = await this.serverStatus();
       if (s === 'other') throw new Error(`端口 ${port} 被占用`);
-      if (s && s.version !== VERSION) {
+      // A development build can replace an older helper without changing the plugin version.
+      if (s && (s.version !== VERSION || (s.pages !== undefined && !s.customFonts))) {
         await this.post('quit', '').catch(() => {});
         for (let i = 0; i < 30 && s; i++) { await sleep(100); s = await this.serverStatus(300); }
         if (s) throw new Error('请重启网易云音乐');
@@ -105,7 +106,7 @@ class ObsOutput {
       // (Twice: NetEase reopened at once finds the last server still ending, its program file and port not yet free.)
       for (let attempt = 0; attempt < 2 && !s; attempt++) {
         if (attempt) await sleep(2000);
-        await this.launch().catch(() => {});
+        try { await this.launch(); } catch (e) { if (attempt) throw e; continue; }
         for (let i = 0; i < 60 && !s; i++) {
           await sleep(150);
           if (run !== this.run) return;
@@ -132,16 +133,17 @@ class ObsOutput {
     const dir = data + '\\BetterMV\\obs';
     const exe = dir + '\\bettermv-obs.exe';
     // (Run from a copy: BetterNCM unpacks the plugin's folder anew at each start, and can't while the program runs.)
-    // (A copy still held by a server that is ending stays as it was: the same program, started all the same.)
+    // A server that is ending may still hold the old executable. Retry the copy instead of starting the old build.
     await betterncm.fs.mkdir(dir).catch(() => false);
-    await betterncm.fs.writeFile(exe, await betterncm.fs.readFile(plugin_ + '\\obs\\bettermv-obs.exe')).catch(() => false);
+    if (!await betterncm.fs.writeFile(exe, await betterncm.fs.readFile(plugin_ + '\\obs\\bettermv-obs.exe')))
+      throw new Error('无法更新 OBS 服务，请重启网易云音乐');
     // (Started directly, without a window: BetterNCM hides it.)
     await betterncm.app.exec(`"${exe}" --port ${this.port} --root ${execArg(plugin_)} --key ${this.key} --version ${VERSION}`, false, false);
   }
 
   /** The server's status into ours. One that won't tell us how it stands doesn't know our key (left from before): an error. */
   private took(s: ServerStatus): boolean {
-    if (s.pages === undefined) {
+    if (s.pages === undefined || s.version !== VERSION || !s.customFonts) {
       clearInterval(this.timer);
       this.set({ kind: 'error', error: '请重启网易云音乐' });
       return false;

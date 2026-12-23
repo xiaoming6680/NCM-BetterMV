@@ -335,14 +335,11 @@ body.bmv-covers-rnp > #rnp-view{visibility:hidden!important;pointer-events:none!
 .bmv-perf-detail{white-space:pre-line;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .bmv-row-note{flex:1 1 100%;margin-top:-2px;font-size:12px;line-height:1.5;color:var(--t2)}
 
-.bmv-font-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-.bmv-font-grid button{text-align:center;border-radius:8px;min-height:42px;font-size:16px;background:var(--track);color:var(--t1)}
-.bmv-font-grid button:first-child{font-size:13px}
-.bmv-font-grid button:not(:disabled):hover{background:var(--ctl-hover)}
-.bmv-font-grid button[aria-pressed=true]{background:var(--on);box-shadow:inset 0 0 0 1.5px var(--accent)}
-.bmv-font-grid button:disabled{opacity:.45;cursor:default}
-.bmv-font-missing:not(:empty){margin-top:8px;padding:0 3px}
-.bmv-font-help{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:26px;font-size:12px;color:var(--t2)}
+.bmv-font.is-dropping{outline:2px solid var(--accent)}
+.bmv-font .bmv-row-label{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.bmv-font-sample{margin:0 14px;border-top:1px solid var(--sep);padding:14px 0;font-size:24px;line-height:1.5;text-align:center;overflow-wrap:anywhere}
+.bmv-font-note:not(:empty){padding:6px 4px 0;color:var(--t2);font-size:12px}
+.bmv-font button:disabled,.bmv-sec-h .bmv-link:disabled{opacity:.5;cursor:default}
 .bmv-segc{display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:8px;background:var(--track)}
 .bmv-segc button{height:24px;padding:0 12px;border-radius:6px;font-size:12px;color:var(--t1);white-space:nowrap;transition:background-color .2s,box-shadow .2s}
 .bmv-set.is-compact .bmv-segc button{padding:0 8px}

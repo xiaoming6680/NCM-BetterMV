@@ -3,7 +3,7 @@
 import { audioLines, resolvedLines } from '../lyrics/source.ts';
 import { songMenu, styleOf, timingOf, type Timing } from './songOptions.ts';
 import { setWordEffects } from '../lyrics/effects.ts';
-import { loadFonts, setLyricFont } from '../render/text.ts';
+import { loadFonts, setLyricFont, useCustomFace } from '../render/text.ts';
 import { prepareSong, styleFor, Cancelled, whenIdle, yieldToPage, type PreparedSong, type Stage } from '../app/prepare.ts';
 import { MvPlayer } from '../app/player.ts';
 import { Governor, ladder } from '../app/governor.ts';
@@ -60,11 +60,11 @@ const changed = (c: Config) => listeners.forEach(fn => fn(c));
 /** NetEase's internals, once found (the settings page shows where its song cache is). */
 let found: Client | null = null;
 const fontSource = (file: string) => readPluginFile('fonts/' + file);
-const allFonts = () => loadFonts(fontSource);
+const sceneFonts = () => loadFonts(fontSource, config.lyricFont.preset);
 const meter = new PlaybackMeter();
 let device = '';
 const performanceStatus = { meter, device: () => device };
-plugin.onConfig(() => settingsView(config, changed, sketch, false, undefined, { fonts: allFonts }, {
+plugin.onConfig(() => settingsView(config, changed, sketch, false, undefined, { fonts: sceneFonts }, {
   ...performanceStatus,
   cacheDir: () => (found ? songCacheDir(found) : Promise.resolve(undefined)),
 }));
@@ -114,7 +114,12 @@ function start(client: Client): void {
   const sources = new WeakMap<PreparedSong, Timing>();
   const jobs = new WeakMap<PreparedSong, LyricLine[]>();
   const revisions = new WeakMap<PreparedSong, number>();
-  const look = (c: Config) => { setLyricFont(c.lyricFont); setWordEffects(c.wordEffects); if (player) player.musicLayer = c.musicLayer; };
+  const look = (c: Config) => {
+    useCustomFace(c.lyricFont.face);
+    setLyricFont(c.lyricFont.preset);
+    setWordEffects(c.wordEffects);
+    if (player) player.musicLayer = c.musicLayer;
+  };
   let raf = 0;
   let last = 0;
   /** With a frame cap: when the next picture is due (the schedule the cap keeps). */
@@ -177,7 +182,7 @@ function start(client: Client): void {
     // The same settings, in a panel on the MV page (tried out while watching).
     settings: () => {
       const song = playingSong(client.store);
-      return settingsView(config, changed, sketch, true, song ?? undefined, { reroll, fonts: allFonts }, performanceStatus);
+      return settingsView(config, changed, sketch, true, song ?? undefined, { reroll, fonts: sceneFonts }, performanceStatus);
     },
     menu: () => menu(),
   });
@@ -188,7 +193,7 @@ function start(client: Client): void {
   // arrangement mode or this song's lyric delay changed.
   let plannedWith = '';
   const planKey = (c: Config, song: PreparedSong) => [
-    styleOf(c, song.id), c.lyricFont, c.wordEffects, c.musicLayer, revisions.get(song) ?? 0,
+    styleOf(c, song.id), c.lyricFont.preset, c.lyricFont.activeId, c.wordEffects, c.musicLayer, revisions.get(song) ?? 0,
     c.off.join(','), c.offLooks.join(','), c.lyricDelays[song.id] ?? 0, c.arrange,
   ].join('|');
   /**
@@ -203,7 +208,8 @@ function start(client: Client): void {
   };
   /** How the MV is arranged: the style, the plates and looks left out, this song's lyric delay, the seed. */
   const planFor = (song: PreparedSong, c: Config, fresh = false): ObsPlan => ({
-    style: styleOf(c, song.id), lyricFont: c.lyricFont, wordEffects: c.wordEffects, musicLayer: c.musicLayer, off: [...c.off, ...c.offLooks], lyricDelay: (c.lyricDelays[song.id] ?? 0) / 1000, seed: seedOf(song, c, fresh),
+    style: styleOf(c, song.id), lyricFont: c.lyricFont.preset, customFontId: c.lyricFont.activeId,
+    wordEffects: c.wordEffects, musicLayer: c.musicLayer, off: [...c.off, ...c.offLooks], lyricDelay: (c.lyricDelays[song.id] ?? 0) / 1000, seed: seedOf(song, c, fresh),
   });
   const plan = (song: PreparedSong, c: Config, fresh = false) => {
     look(c);
@@ -812,7 +818,7 @@ function start(client: Client): void {
    * the MV not opening. Fonts that arrive after the wait are in the page for the words drawn from then on.
    */
   function fontsForOpening(): Promise<void> {
-    const loading = fonts ??= loadFonts(fontSource, config.lyricFont).catch(e => {
+    const loading = fonts ??= Promise.all([sceneFonts(), config.lyricFont.restore()]).then(() => {}).catch(e => {
       console.warn('[BetterMV] 字体', e);
       fonts = null;
     });
@@ -894,7 +900,10 @@ function start(client: Client): void {
     const want = c.obs ? `${c.obsPort}` : '';
     if (want === obsWith) return;
     obsWith = want;
-    if (want) void obs.start(c.obsPort, obsKey()); else void obs.stop();
+    if (want) {
+      void c.lyricFont.restore();
+      void obs.start(c.obsPort, obsKey());
+    } else void obs.stop();
   };
   // (On again after a start, a restart of the server, a new port: it is given the playing song.)
   let obsWas = obs.status.kind;
@@ -929,6 +938,9 @@ function start(client: Client): void {
       refreshPlan();
     }
     hadPack = s.kind === 'ready';
+  });
+  config.lyricFont.watch(() => {
+    if (!config.lyricFont.busy) { pushState(); refreshPlan(); }
   });
   listeners.push(c => {
     obsSync(c);

@@ -6,7 +6,7 @@
 import { MvPlayer } from '../app/player.ts';
 import { styleFor, yieldToPage, type PreparedSong } from '../app/prepare.ts';
 import { setWordEffects } from '../lyrics/effects.ts';
-import { loadFonts, setLyricFont } from '../render/text.ts';
+import { loadCustomFace, loadFonts, setLyricFont, useCustomFace, validFontId } from '../render/text.ts';
 import type { SceneId } from '../scenes/types.ts';
 import type { LookId } from '../director/director.ts';
 import { OBS_VERSION, readSong, type ObsPlan, type ObsState } from './snapshot.ts';
@@ -36,11 +36,18 @@ let visible = document.visibilityState === 'visible';
 const events = new EventSource(`/events?id=${id}&obs=${inObs ? 1 : 0}&visible=${visible ? 1 : 0}`);
 events.addEventListener('state', e => {
   const s = JSON.parse((e as MessageEvent).data) as ObsState;
-  if (s?.v === OBS_VERSION) state = s;
+  if (s?.v !== OBS_VERSION) return;
+  state = s;
+  lostAt = 0;
+  // Keep a decoded face across the gap while the plugin prepares the next song.
+  if (s.plan || !s.song || !font?.face) selectFont(s.plan);
 });
-// (Reconnecting after NetEase was restarted: the server is new and has to be told again.)
-events.onopen = () => { lostAt = 0; report(); };
-events.onerror = () => { if (!lostAt) lostAt = performance.now(); };
+// A fresh server can accept a connection before it has received a plan. Wait for its first state.
+events.onopen = report;
+events.onerror = () => {
+  if (!lostAt) lostAt = performance.now();
+  if (font && !font.face) selectFont(null); // retry an interrupted load on reconnect
+};
 
 /**
  * Tells the server what went wrong (kept there: the plugin's settings show it). With ?debug in the address, every step
@@ -57,6 +64,38 @@ window.addEventListener('unhandledrejection', e => diag('出错：' + String((e.
 function report(): void {
   void fetch(`/presence?id=${id}&visible=${visible ? 1 : 0}`).catch(() => {});
 }
+
+// Read at most once per selection, in parallel with the song. A late decode may finish but only the
+// current selection is registered, at the point the player rebuilds the lyric textures.
+interface Selection { id: string; ctl: AbortController; face: FontFace | null; pending: Promise<void> | null }
+let font: Selection | null = null;
+function selectFont(plan: ObsPlan | null): void {
+  const id = plan?.lyricFont === 'custom' ? plan.customFontId : undefined;
+  if (id === font?.id) return;
+  font?.ctl.abort();
+  font = null;
+  if (!validFontId(id)) return;
+  const next: Selection = { id, ctl: new AbortController(), face: null, pending: null };
+  font = next;
+  next.pending = fetchFont(next);
+}
+
+async function fetchFont(next: Selection): Promise<void> {
+  const timer = setTimeout(() => next.ctl.abort(), 5000);
+  try {
+    const r = await fetch('/custom-font', {
+      mode: 'same-origin', cache: 'no-store', headers: { 'x-bmv-font': next.id }, signal: next.ctl.signal,
+    });
+    if (!r.ok) throw new Error(String(r.status));
+    next.face = await loadCustomFace(next.id, await r.arrayBuffer());
+  } catch {
+    if (font === next) diag('自定义字体读取失败，已使用场景字体');
+  } finally {
+    clearTimeout(timer);
+    next.pending = null;
+  }
+}
+
 // OBS: shown in its preview or programme, or not (a source in a scene not on screen still runs).
 window.addEventListener('obsSourceVisibleChanged', e => { visible = !!(e as CustomEvent).detail?.visible; report(); });
 document.addEventListener('visibilitychange', () => { visible = document.visibilityState === 'visible'; report(); });
@@ -97,29 +136,33 @@ function note(text: string | null): void {
   if (noteEl.textContent !== t) noteEl.textContent = t;
 }
 
-const planKey = (p: ObsPlan | null) => (p ? `${p.lyricFont}|${p.wordEffects}|${p.musicLayer}|${p.style}|${p.off.join(',')}|${p.lyricDelay}|${p.seed}` : '');
+const planKey = (p: ObsPlan) => `${p.lyricFont}|${font?.face?.family}|${p.wordEffects}|${p.musicLayer}|${p.style}|${p.off.join(',')}|${p.lyricDelay}|${p.seed}`;
 
 let player: MvPlayer | null = null;
 /** The song file on the player, the one being loaded, and the plan it was loaded with. */
 let shown: string | null = null;
 let loading: string | null = null;
 let planned = '';
+/** Keep drawing the current song while a settings change finishes compiling its shaders. */
+let rewarming = false;
 /** The player has the song and its plates are warm: frames go to the screen. */
 let ready = false;
 /** A song that failed to load, and when (tried again a few seconds later). */
 let failed: { file: string; at: number } | null = null;
 
-async function show(file: string, plan: ObsPlan): Promise<void> {
+async function show(file: string): Promise<void> {
   loading = file;
   ready = false;
+  shown = null;
   try {
     diag(`读取 ${file}`, true);
     const song = await fetchSong(file);
     diag(`已读取 ${timing.read} ms，解包 ${timing.unpack} ms`, true);
-    if (state?.file !== file) return;
+    while (state?.file === file && font?.pending) await font.pending;
+    if (state?.file !== file || !state.plan || lostAt) return;
     let t = performance.now();
     player ??= new MvPlayer(stage, 1);
-    load(song, plan);
+    load(song, state.plan);
     shown = file;
     timing.plan = Math.round(performance.now() - t);
     diag(`已建场景 ${timing.plan} ms`, true);
@@ -140,7 +183,8 @@ async function show(file: string, plan: ObsPlan): Promise<void> {
 
 function load(song: PreparedSong, plan: ObsPlan): void {
   planned = planKey(plan);
-  setLyricFont(plan.lyricFont);
+  useCustomFace(font?.face ?? null);
+  setLyricFont(plan.lyricFont === 'custom' && !font?.face ? 'scene' : plan.lyricFont);
   setWordEffects(plan.wordEffects);
   player!.musicLayer = plan.musicLayer !== false;
   player!.load(song, styleFor(song, plan.style), new Set(plan.off as Array<SceneId | LookId>), undefined, undefined, plan.lyricDelay, plan.seed);
@@ -171,17 +215,26 @@ function frame(now: number): void {
   last = now;
   const gone = lostAt > 0 && now - lostAt > GONE_MS;
   if (!state || gone) {
+    if (gone && state) {
+      state = null;
+      selectFont(null);
+      useCustomFace(null);
+      planned = '';
+    }
     wait(held === null, null);
     note(gone ? '连接已断开，网易云音乐打开后自动恢复' : '等待网易云音乐播放');
     return;
   }
   const { file, plan } = state;
   note(!state.song ? '等待网易云音乐播放' : failed?.file === file ? '无法读取这首歌，稍后重试' : null);
-  if (file && plan && file !== shown && file !== loading && !(failed?.file === file && now - failed.at < 3000)) void show(file, plan);
-  // A settings change in NetEase (style, plates, lyric delay, a new arrangement): the song planned anew.
-  else if (file && plan && file === shown && ready && planKey(plan) !== planned && player?.song) {
-    load(player.song, plan);
-    void player.warm(yieldToPage);
+  // Rapid settings changes must not dispose programs that compileAsync is still polling.
+  if (!lostAt && !loading && !rewarming && file && plan) {
+    if (file !== shown && !(failed?.file === file && now - failed.at < 3000)) void show(file);
+    else if (file === shown && ready && !font?.pending && planKey(plan) !== planned && player?.song) {
+      load(player.song, plan);
+      rewarming = true;
+      void player.warm(yieldToPage).finally(() => { rewarming = false; });
+    }
   }
   const live = ready && file === shown && !!player?.song && player.song.id === state.song?.id;
   wait(!live && held === null, state.song);

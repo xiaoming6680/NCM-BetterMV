@@ -7,7 +7,7 @@ import { wordFlight } from '../director/lyricMotion.ts';
 import * as THREE from 'three';
 import type { FrameCtx, MvScene, SceneInit, Shot } from './types.ts';
 import { clamp01, lerp, narrowness, outExpo, rng, snap } from './types.ts';
-import { lyricMesh as textMesh, hasCjk, type Face } from '../render/text.ts';
+import { lyricMesh, textMesh, hasCjk, type Face } from '../render/text.ts';
 import { VOICES, voiceFor } from './lyricBlock.ts';
 import type { LineState } from '../director/lyrics.ts';
 import type { SectionLabel } from '../types.ts';
@@ -159,7 +159,8 @@ export class Poster implements MvScene {
     const rule = flat(this.fg, 0.5);
     this.rect(W - 2 * M, 0.02, rule, 0, -H / 2 + M * 0.8, 0.02);
     this.tick = this.rect(H * 0.03, H * 0.03, flat(this.sig), -W / 2 + M, -H / 2 + M * 0.8, 0.03);
-    this.label(`${LABELS[shot.section.label]}\u3000${Math.round(this.init.music.shownBpm(shot.start + 0.01))} BPM`, H * 0.028, W / 2 - M, H / 2 - M * 0.7, 'right');
+    // Share the bottom rule with the counter, clear of the upper-right HUD.
+    this.label(`${LABELS[shot.section.label]}\u3000${Math.round(this.init.music.shownBpm(shot.start + 0.01))} BPM`, H * 0.028, W / 2 - M, -H / 2 + M * 0.35, 'right');
   }
 
   private layoutLine(state: LineState): Line {
@@ -175,7 +176,7 @@ export class Poster implements MvScene {
     // its serif.
     const face: Face = this.look === 'ballad' ? VOICES[voiceFor('ballad', this.init.seed)].faces[0] : 'condensed';
     const mk = (text: string, h: number) => {
-      const m = textMesh(text, face, h, { px: 200, halo: 'none' }) as unknown as Mesh;
+      const m = lyricMesh(text, face, h, { px: 200, halo: 'none' }) as unknown as Mesh;
       m.material.toneMapped = false;
       return m;
     };
@@ -234,7 +235,7 @@ export class Poster implements MvScene {
     if (line.translation) {
       const th = H * 0.034, room = variant === 'split' ? W * 0.62 - M : W - 2 * M;
       const mkT = (text: string) => {
-        const m = textMesh(text, 'bold', th, { px: 96, halo: 'none' }) as unknown as Mesh;
+        const m = lyricMesh(text, 'bold', th, { px: 96, halo: 'none' }) as unknown as Mesh;
         m.material.toneMapped = false;
         return m;
       };

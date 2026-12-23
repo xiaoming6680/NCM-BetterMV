@@ -17,12 +17,12 @@ import { obsSettings } from './obsSettings.ts';
 import { rendererName, type FrameSample, type PlaybackMeter } from './performance.ts';
 import { ask, Menu, Notice, type AskOptions, type MenuEntry, type NoticeOptions } from './menu.ts';
 import { readSongs, saveSong, timingOf, type SongOptions } from './songOptions.ts';
-import { availableFont, FONT_NAMES, FONT_PAGES } from './lyricFonts.ts';
-import { PRESETS, fontPreset, loadFonts, type FontPreset } from '../render/text.ts';
+import { FONT_ACCEPT, FONT_NAMES, LyricFonts } from './lyricFonts.ts';
+import { PRESETS, customStack, loadFonts } from '../render/text.ts';
 
 export interface Config {
   songs: Record<string, SongOptions>;
-  lyricFont: FontPreset;
+  lyricFont: LyricFonts;
   musicLayer: boolean;
   wordEffects: boolean;
   style: 'auto' | StyleId;
@@ -91,7 +91,7 @@ export const isRecordingKeys = () => recordingKeys;
 export function loadConfig(): Config {
   return {
     songs: readSongs(plugin.getConfig('songs', '{}')),
-    lyricFont: fontPreset(plugin.getConfig('lyricFont', 'scene')),
+    lyricFont: new LyricFonts(),
     musicLayer: plugin.getConfig<boolean>('musicLayer', true) as unknown !== false,
     wordEffects: plugin.getConfig<boolean>('wordEffects', true) as unknown !== false,
     style: plugin.getConfig('style', 'auto' as Config['style']),
@@ -1533,61 +1533,64 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   const words = group(section('歌词与对齐'));
   if (song) { songRow(words, song.id, 'timing'); lyricDelayRow(words, song); }
   row(words, '关键词动效', toggle('wordEffects', '关键词动效'), '随词出现冰晶、闪电、水波、心跳等效果');
-  const retryFonts = link('重新检测', () => void checkFonts());
-  const fontSection = section('歌词字体', retryFonts);
-  const fontGrid = el('div', 'bmv-font-grid');
-  const missing = el('div', 'bmv-font-missing');
-  fontSection.append(fontGrid, missing);
-  const fontIds = Object.keys(FONT_NAMES) as FontPreset[];
-  const choices = fontIds.map(id => {
-    const b = el('button', '', FONT_NAMES[id]);
-    b.dataset.value = id;
-    if (id !== 'scene') {
-      b.style.fontFamily = PRESETS[id];
-      b.disabled = true;
-    }
-    b.onclick = () => {
-      if (config.lyricFont === id) return;
-      config.lyricFont = id;
-      plugin.setConfig('lyricFont', id);
-      sync();
-      onChange(config);
-    };
-    fontGrid.append(b);
-    return b;
-  });
-  synced.push(() => choices.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.value === config.lyricFont))));
-  let checking = false;
-  async function checkFonts() {
-    if (checking) return;
-    checking = true;
-    retryFonts.disabled = true;
-    retryFonts.textContent = '检测中…';
-    try {
-      // The full settings page can be opened before the first MV.
-      await (actions.fonts?.() ?? loadFonts('/fonts/')).catch(() => {});
-      const ready = await Promise.all(fontIds.map(availableFont));
-      missing.replaceChildren();
-      fontIds.forEach((id, i) => {
-        const choice = choices[i];
-        choice.disabled = !ready[i];
-        choice.title = ready[i] ? FONT_NAMES[id] : FONT_NAMES[id] + '不可用';
-        if (ready[i] || id === 'scene') return;
-        const note = el('div', 'bmv-font-help');
-        const label = id === 'pingfang' ? '未检测到苹方，可用思源黑体替代' : FONT_NAMES[id] + '不可用';
-        const action = id === 'pingfang' ? '苹果说明' : id === 'song' ? '下载指南' : '下载';
-        const a = link(action, () => openPage(FONT_PAGES[id]));
-        a.setAttribute('aria-label', FONT_NAMES[id] + action);
-        note.append(el('span', '', label), a);
-        missing.append(note);
-      });
-      if (missing.childElementCount) missing.append(el('div', 'bmv-row-sub', '缺少的字体会自动替换。可选内置字体，或安装后重新检测。'));
-    } finally {
-      retryFonts.disabled = false;
-      checking = false;
-      retryFonts.textContent = '重新检测';
-    }
-  }
+  const font = config.lyricFont;
+  const picker = el('input');
+  picker.type = 'file';
+  picker.accept = FONT_ACCEPT;
+  picker.style.display = 'none';
+  picker.onchange = () => {
+    const file = picker.files?.[0];
+    picker.value = ''; // allow picking the same file again
+    if (file) void font.importFile(file);
+  };
+  const chooseFont = link('导入字体', () => picker.click());
+  const fontSection = section('歌词字体', chooseFont);
+  const fontBox = group(fontSection);
+  fontBox.classList.add('bmv-font');
+  const fontToggle = button('', () => font.toggle());
+  const fontRow = row(fontBox, '', fontToggle, ' ');
+  const fontTitle = fontRow.querySelector<HTMLElement>('.bmv-row-label')!;
+  const fontSub = fontRow.querySelector<HTMLElement>('.bmv-row-sub')!;
+  const sample = el('div', 'bmv-font-sample', '星光与海浪  BetterMV 123');
+  sample.setAttribute('aria-label', '字体预览');
+  const fontNote = el('div', 'bmv-font-note');
+  fontNote.setAttribute('role', 'status');
+  fontBox.append(sample);
+  fontSection.append(picker, fontNote);
+  const paintFont = () => {
+    const { preset, file, busy, error, face } = font;
+    const legacy = preset !== 'scene' && preset !== 'custom';
+    const custom = preset === 'custom' && face;
+    chooseFont.textContent = file ? '更换字体' : '导入字体';
+    chooseFont.disabled = fontToggle.disabled = busy;
+    fontToggle.style.display = file || legacy ? '' : 'none';
+    fontToggle.textContent = file && !file.enabled ? '启用' : file && !custom && error ? '停用' : '随场景';
+    fontToggle.title = file && !file.enabled ? '使用上次导入的字体' : '恢复随场景变化的字体';
+    fontTitle.textContent = file?.name || (legacy ? FONT_NAMES[preset] : '随场景变化');
+    fontTitle.title = fontTitle.textContent;
+    fontSub.textContent = file ? (custom ? '已启用自定义字体' : '当前随场景变化')
+      : legacy ? '沿用之前的字体' : '支持 TTF、OTF、WOFF 和 WOFF2';
+    sample.style.display = custom || legacy ? '' : 'none';
+    sample.style.fontFamily = custom ? customStack(face) : legacy ? PRESETS[preset] : '';
+    fontNote.textContent = busy ? '正在加载字体…' : error;
+  };
+  paintFont();
+  view.addEventListener('bmv-dispose', font.watch(paintFont), { once: true });
+  fontBox.ondragover = e => {
+    if (!e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+    fontBox.classList.add('is-dropping');
+  };
+  fontBox.ondragleave = () => fontBox.classList.remove('is-dropping');
+  fontBox.ondrop = e => {
+    e.preventDefault();
+    e.stopPropagation();
+    fontBox.classList.remove('is-dropping');
+    const file = e.dataTransfer?.files[0];
+    if (file) void font.importFile(file);
+  };
   // The MV page's panel is built anew each time it opens, so an old one stops listening once it is gone; BetterNCM's
   // page is built once, at startup before anyone opens it (its plugin list asks every plugin for its page then), and
   // kept: it follows every change.
@@ -1994,7 +1997,10 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       refreshPerformance();
       if (compact) perfTimer = window.setInterval(refreshPerformance, 1000);
     }
-    if (root.dataset.page === 'lyrics') void checkFonts();
+    if (root.dataset.page === 'lyrics') {
+      void font.restore();
+      if (!font.file && font.preset !== 'scene') void (actions.fonts?.() ?? loadFonts('/fonts/', font.preset)).catch(() => {});
+    }
     play(root, [{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
   };
   const ORDER: PageId[] = ['start', 'picture', 'perf', 'lyrics', 'scenes', 'looks', 'keys', 'live', 'update'];

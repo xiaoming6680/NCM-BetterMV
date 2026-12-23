@@ -9,6 +9,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'OBS 页面打包失败' }
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     if (-not (Test-Path -LiteralPath $csc)) { throw "找不到 $csc（需要 .NET Framework 4.x）" }
-    & $csc -nologo -optimize -target:winexe "-out:dist\obs\bettermv-obs.exe" 'src\obs\helper\BetterMVObs.cs'
+    & $csc -nologo -optimize -target:winexe -r:System.Web.Extensions.dll "-out:dist\obs\bettermv-obs.exe" 'src\obs\helper\BetterMVObs.cs'
     if ($LASTEXITCODE -ne 0) { throw 'OBS 服务编译失败' }
 } finally { Pop-Location }
