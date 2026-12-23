@@ -160,10 +160,10 @@ const EASE = 'cubic-bezier(.32,.72,0,1)';
  * One small movement on an element, transform and opacity only (they run off the main thread, beside the MV); none
  * when the system asks for reduced motion.
  */
-function play(e: Element | null | undefined, frames: Keyframe[], opts: KeyframeAnimationOptions): void {
+function play(e: Element | null | undefined, frames: Keyframe[], opts: KeyframeAnimationOptions): Animation | undefined {
   if (!e || typeof (e as HTMLElement).animate !== 'function') return;
   if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  (e as HTMLElement).animate(frames, opts);
+  return (e as HTMLElement).animate(frames, opts);
 }
 /** Things arriving one after another: each rises a few px and fades in, `step` ms apart. */
 function arrive(items: Element[], step = 35, delay = 40, rise = 10): void {
@@ -843,6 +843,7 @@ export class Overlay {
   awake = false;
 
   private wake(): void {
+    if (!this.visible) return;
     this.awake = true;
     this.top.style.opacity = '1';
     this.top.style.transform = '';
@@ -868,13 +869,14 @@ export class Overlay {
   }
 
   show(): void {
+    this.cancelExit();
     this.visible = true;
     // Last in the page, so nothing another plugin added at the same z-index sits over the MV.
     if (this.root !== document.body.lastElementChild) document.body.appendChild(this.root);
     const was = this.root.style.display === 'block';
     this.root.style.display = 'block';
-    // Keep the underlying lyrics visible through the opening fade. RNP is another full-window
-    // animation layer and otherwise still lays out and paints beneath the opaque MV.
+    // Keep the underlying lyrics visible through the opening fade. Once the MV is opaque,
+    // suppress painting underneath without suspending the other page's layout.
     // Playback can mount RNP after the MV has opened. The CSS selector also matches
     // late mounts and replacements, without polling or observing the whole document.
     window.clearTimeout(this.coverLyrics);
@@ -906,18 +908,41 @@ export class Overlay {
   }
   private coverLyrics = 0;
   private warmed = false;
+  private exitTimer = 0;
+  private exitFade?: Animation;
+  private cancelExit(): void {
+    window.clearTimeout(this.exitTimer);
+    const fade = this.exitFade;
+    if (fade) {
+      this.exitFade = undefined;
+      fade.onfinish = fade.oncancel = null;
+      fade.cancel();
+    }
+  }
+
   hide(): void {
-    this.closePanel();
-    this.menu.close(true);
+    this.cancelExit();
     this.visible = false;
+    window.clearTimeout(this.idleTimer);
     window.clearTimeout(this.coverLyrics);
     document.body.classList.remove('bmv-covers-rnp');
-    updateWindowOn('mv', null);
     const r = this.root;
-    if (typeof r.animate !== 'function' || r.style.display !== 'block') { r.style.display = 'none'; return; }
-    // A short fade out; gone at once if it is shown again meanwhile.
-    const fade = r.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: 'ease-in' });
-    fade.onfinish = () => { if (!this.visible) r.style.display = 'none'; };
+    // A stalled layout can keep a full-window hit target even after display:none.
+    // Detach the root, retaining the player and its listeners for show() to reattach.
+    const finish = () => {
+      if (this.visible) return;
+      this.cancelExit();
+      r.remove();
+      r.style.display = 'none';
+    };
+    // Neither a cancelled animation nor a failed panel cleanup may trap the listener.
+    this.exitTimer = window.setTimeout(finish, 300);
+    this.closePanel();
+    this.menu.close(true);
+    updateWindowOn('mv', null);
+    const fade = this.exitFade = play(r, [{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: 'ease-in' });
+    if (fade) fade.onfinish = fade.oncancel = finish;
+    else finish();
   }
 
   /**

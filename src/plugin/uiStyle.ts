@@ -21,7 +21,8 @@ const CSS = `
 .bmv-ui ::selection{background:rgba(94,92,230,.45)}
 
 /* ---- The MV page ---- */
-body.bmv-covers-rnp > #rnp-view{content-visibility:hidden!important}
+/* Avoid locking layout in the client's Chromium 91. RNP still measures its lyrics under the MV. */
+body.bmv-covers-rnp > #rnp-view{visibility:hidden!important;pointer-events:none!important}
 .bmv-root{position:fixed;inset:0;z-index:2147483647;display:none;overflow:hidden;background:#000;color:#fff;user-select:none;
   --l1:#fff;--l2:rgba(255,255,255,.7);--l3:rgba(255,255,255,.5);--l4:rgba(255,255,255,.18);--fill:rgba(255,255,255,.14);--fill2:rgba(255,255,255,.08)}
 .bmv-stage{position:absolute;inset:0}
