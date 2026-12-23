@@ -8,7 +8,7 @@
 # Needs numpy, onnxruntime (-directml for the GPU), pypinyin and soundfile. Lyrics are fetched from NetEase's public
 # API once and kept in dev/align-eval/. --ttml <dir>: AMLL TTML files (<song id>.ttml, community word-timed lyrics)
 # as the answer for songs NetEase has no yrc for.
-import argparse, glob, io, json, os, re, sys, time, urllib.request
+import argparse, glob, hashlib, io, json, os, re, sys, time, urllib.request
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -146,16 +146,35 @@ def apply(tokens, r, stamp):
     return t
 
 # --- songs ---------------------------------------------------------------------------------------------------------
-def cached_audio():
+def cached_audio(ids):
     out = {}
+    wanted = set(ids)
+    xor = bytes(i ^ 0xa3 for i in range(256))
     for name in os.listdir(CACHE):
-        m = re.match(r'^(\d+)-(\d+)-[0-9a-f]+\.uc$', name)
-        if not m: continue
+        m = re.match(r'^(\d+)-(\d+)-([0-9a-f]+)\.uc$', name, re.I)
+        if not m or (wanted and m[1] not in wanted): continue
+        if m[1] in out and int(m[2]) <= out[m[1]][1]: continue
+        path = os.path.join(CACHE, name)
+        size, complete = 0, False
         try:
-            idx = json.load(open(os.path.join(CACHE, name[:-3] + '.idx'), encoding='utf-8'))
-            if idx['zone'] != [f"0 {int(idx['size']) - 1}"]: continue
-        except Exception: continue
-        if m.group(1) not in out or int(m.group(2)) > out[m.group(1)][1]: out[m.group(1)] = (name, int(m.group(2)))
+            with open(path[:-3] + '.idx', encoding='utf-8') as f:
+                idx = json.load(f)
+            size = max(0, int(str(idx['size'])))
+            complete = size > 0 and idx.get('zone') == [f'0 {size - 1}']
+        except (OSError, ValueError, TypeError, KeyError): pass
+        try:
+            length = os.path.getsize(path)
+            if not length or (size and length != size): continue
+            if not complete:
+                # As in the plugin, accept an unindexed copy only when the original bytes match the file name.
+                if len(m[3]) != 32: continue
+                digest = hashlib.md5(usedforsecurity=False)
+                with open(path, 'rb') as f:
+                    while chunk := f.read(1024 * 1024):
+                        digest.update(chunk.translate(xor))
+                if digest.hexdigest() != m[3].lower(): continue
+            out[m[1]] = (name, int(m[2]))
+        except OSError: continue
     return {k: os.path.join(CACHE, v[0]) for k, v in out.items()}
 
 def lyric(sid):
@@ -175,7 +194,7 @@ opts.intra_op_num_threads = 4
 sess = ort.InferenceSession(a.model, opts, providers=([] if a.cpu else ['DmlExecutionProvider']) + ['CPUExecutionProvider'])
 audio_files = ({os.path.splitext(name)[0]: os.path.join(a.pcm_dir, name) for name in os.listdir(a.pcm_dir)
                 if name.endswith('.s16') and os.path.isfile(os.path.join(STORE, 'lyrics', name[:-4] + '.json'))}
-               if a.pcm_dir else cached_audio())
+               if a.pcm_dir else cached_audio(a.ids))
 ids = a.ids or sorted(audio_files)
 err = {'before': [], 'after': [], 'first': [], 'rest': []}
 lines_used = [0, 0]

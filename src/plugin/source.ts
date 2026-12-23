@@ -1,6 +1,7 @@
 // Everything about the playing song that the MV needs, fetched inside the client: lyrics and wiki from NetEase's
 // public API, the cover from its CDN (CORS-enabled), and the whole audio — the client's own cached copy when it
 // is complete, else the standard-quality stream the user is entitled to.
+import { md5 } from 'js-md5';
 import type { Client } from './client.ts';
 import { parseWiki, wikiUrl, type SongWiki } from '../meta/wiki.ts';
 import type { NeteaseLyric } from '../lyrics/parse.ts';
@@ -20,20 +21,29 @@ export class SourceError extends Error {
   }
 }
 
+/** Optional metadata must not hold the whole song up, even if only the response headers arrived. */
+async function metadata(url: string) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const r = await fetch(url, { signal: controller.signal });
+    return r.ok ? await r.json() : null;
+  } finally { clearTimeout(timer); }
+}
+
 export async function fetchLyric(id: number): Promise<NeteaseLyric | null> {
   try {
-    const r = await fetch(`${domain()}/api/song/lyric/v1?tv=0&lv=0&rv=0&kv=0&yv=0&ytv=0&yrv=0&cp=false&id=${id}`);
-    return await r.json();
+    return await metadata(`${domain()}/api/song/lyric/v1?tv=0&lv=0&rv=0&kv=0&yv=0&ytv=0&yrv=0&cp=false&id=${id}`);
   } catch { return null; }
 }
 
 export async function fetchWiki(id: number): Promise<SongWiki | undefined> {
-  try { return parseWiki(await (await fetch(wikiUrl(id, domain()))).json()); } catch { return undefined; }
+  try { return parseWiki(await metadata(wikiUrl(id, domain()))); } catch { return undefined; }
 }
 
 /** NetEase's chorus mark for the song (the highlight it plays), seconds; the analysis' chorus hint. */
 export async function fetchChorus(id: number): Promise<[number, number] | undefined> {
-  try { return parseChorus(await (await fetch(`${domain()}/api/song/chorus?ids=${encodeURIComponent('[' + id + ']')}`)).json(), id); } catch { return undefined; }
+  try { return parseChorus(await metadata(`${domain()}/api/song/chorus?ids=${encodeURIComponent('[' + id + ']')}`), id); } catch { return undefined; }
 }
 
 /** The mark for `id` out of /api/song/chorus's answer ({ chorus: [{ id, startTime, endTime }] }, ms). */
@@ -47,8 +57,15 @@ export function loadCover(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error('封面加载失败'));
+    const fail = () => {
+      clearTimeout(timer);
+      img.onload = img.onerror = null;
+      img.removeAttribute('src');
+      reject(new SourceError('封面加载失败', '请检查网络连接后重试。'));
+    };
+    const timer = setTimeout(fail, 12000);
+    img.onload = () => { clearTimeout(timer); resolve(img); };
+    img.onerror = fail;
     img.src = url.replace(/^http:/, 'https:').replace(/\?.*$/, '') + '?param=1024y1024';
   });
 }
@@ -85,12 +102,21 @@ async function recordCacheDir(dir: string): Promise<void> {
   } catch { /* the dev tools fall back to the default folder */ }
 }
 
-/**
- * The client's complete cached copy of a song, decrypted (XOR 0xA3); null while it is still downloading. Throws when
- * the folder can't be listed: BetterNCM's read_dir then answers 500 with nothing in it, and its readDir fails with
- * “Unexpected end of JSON input”.
- */
-export async function readCachedAudio(client: Client, id: number): Promise<ArrayBuffer | null> {
+/** An open .uc may already be complete before NetEase flushes its .idx. The name checks the original
+ * audio bytes. Work in slices so checking a large FLAC ahead doesn't stall the current MV. */
+async function matchesName(bytes: Uint8Array, expected: string, stopped: () => boolean): Promise<boolean> {
+  const hash = md5.create(), chunk = 512 * 1024;
+  let start = performance.now();
+  for (let i = 0; i < bytes.length; i += chunk) {
+    if (stopped()) return false;
+    hash.update(bytes.subarray(i, i + chunk));
+    if (performance.now() - start >= 6) { await sleep(0); start = performance.now(); }
+  }
+  return hash.hex() === expected.toLowerCase();
+}
+
+/** Best complete local copy. A directory error is reported to getAudio, which can still try the stream. */
+export async function readCachedAudio(client: Client, id: number, stopped = () => false): Promise<ArrayBuffer | null> {
   const dir = await songCacheDir(client);
   if (!dir) return null;
   const names = (await betterncm.fs.readDir(dir))
@@ -98,54 +124,86 @@ export async function readCachedAudio(client: Client, id: number): Promise<Array
     .filter(n => n.indexOf(id + '-') === 0 && /\.uc$/i.test(n))
     .sort((a, b) => Number(b.split('-')[1]) - Number(a.split('-')[1]));
   for (const name of names) {
+    if (stopped()) return null;
+    const expected = /-([a-f\d]{32})\.uc$/i.exec(name)?.[1];
+    let size = 0, complete = false;
     try {
       const idx = JSON.parse(await betterncm.fs.readFileText(`${dir}/${name.replace(/\.uc$/i, '')}.idx`));
-      const size = Number(idx.size), zone: string[] = idx.zone || [];
-      if (!(zone.length === 1 && zone[0] === `0 ${size - 1}`)) continue;
-    } catch { continue; }
-    const bytes = new Uint8Array(await (await betterncm.fs.readFile(`${dir}/${name}`)).arrayBuffer());
+      if (Number.isSafeInteger(+idx.size) && +idx.size > 0) size = +idx.size;
+      complete = size > 0 && Array.isArray(idx.zone) && idx.zone.length === 1 && idx.zone[0] === `0 ${size - 1}`;
+    } catch { /* missing or still being written */ }
+    if (!complete && !expected) continue;
+    if (stopped()) return null;
+    const file = await betterncm.fs.readFile(`${dir}/${name}`).catch(() => null);
+    if (!file?.size || (size && file.size !== size)) continue;
+    const bytes = new Uint8Array(await file.arrayBuffer());
     const words = bytes.length >>> 2, u32 = new Uint32Array(bytes.buffer, 0, words);
     for (let i = 0; i < words; i++) u32[i] ^= 0xa3a3a3a3;
     for (let i = words * 4; i < bytes.length; i++) bytes[i] ^= 0xa3;
-    return bytes.buffer;
+    if (complete || (expected && await matchesName(bytes, expected, stopped))) return bytes.buffer;
   }
   return null;
 }
 
 /** The standard-quality stream NetEase gives the logged-in user; null for trial clips or when not allowed. */
-async function fetchStreamAudio(id: number): Promise<ArrayBuffer | null> {
-  const r = await fetch(`${domain()}/api/song/enhance/player/url/v1?ids=${encodeURIComponent('[' + id + ']')}&level=standard&encodeType=mp3`, { credentials: 'include' });
+async function fetchStreamAudio(id: number, signal: AbortSignal): Promise<ArrayBuffer | null> {
+  const r = await fetch(`${domain()}/api/song/enhance/player/url/v1?ids=${encodeURIComponent('[' + id + ']')}&level=standard&encodeType=mp3`, { credentials: 'include', signal });
   const d = (await r.json())?.data?.[0];
   if (!d || !d.url || d.freeTrialInfo) return null;
-  const a = await fetch(String(d.url).replace(/^http:/, 'https:'));
-  return a.ok ? await a.arrayBuffer() : null;
+  const a = await fetch(String(d.url).replace(/^http:/, 'https:'), { signal });
+  if (!a.ok || a.status === 206) return null;
+  const data = await a.arrayBuffer();
+  return data.byteLength && (!Number(d.size) || data.byteLength === Number(d.size)) ? data : null;
 }
 
-/**
- * Whole-song audio: the cache if complete, else the stream, else wait for the cache to finish. A cache folder that
- * can't be listed is passed over for the stream (a report on 0.9.0: the listing failed on that machine and every song
- * failed with it, “Unexpected end of JSON input”, the stream never tried).
- */
-export async function getAudio(client: Client, id: number, cancelled: () => boolean): Promise<ArrayBuffer> {
-  let cached: ArrayBuffer | null = null, unreadable = false;
-  try {
-    cached = await readCachedAudio(client, id);
-  } catch (e) {
+/** Give the local copy a head start. While the stream loads, keep checking for NetEase to finish
+ * caching the song. Neither a stalled file bridge nor a stalled CDN should block the other source. */
+export async function getAudio(client: Client, id: number, cancelled: () => boolean,
+  waiting?: (seconds: number) => void): Promise<ArrayBuffer> {
+  const controller = new AbortController();
+  const stopped = () => controller.signal.aborted || cancelled();
+  const started = Date.now();
+  let unreadable = false;
+  const read = () => readCachedAudio(client, id, stopped).catch(e => {
     unreadable = true;
     console.warn('[BetterMV] 无法读取缓存目录', e);
+    return null;
+  });
+  const first = read();
+  const local = async () => {
+    let data = await first;
+    while (!data && !unreadable && !stopped()) {
+      await sleep(3000);
+      if (!stopped()) data = await read();
+    }
+    return data;
+  };
+  let headStart: ReturnType<typeof setTimeout>, tick: ReturnType<typeof setInterval>;
+  const online = async () => {
+    const hit = await Promise.race([first, new Promise<null>(resolve => { headStart = setTimeout(resolve, 1800, null); })]);
+    if (hit || stopped()) return hit;
+    return fetchStreamAudio(id, controller.signal).catch(() => null);
+  };
+  const failure = () => unreadable
+    ? new SourceError('无法读取网易云的缓存目录，也无法在线获取这首歌曲',
+      '请检查网易云“设置 → 下载设置 → 缓存目录”能否打开，或登录网易云后重试。')
+    : new SourceError('未能读取完整歌曲', '请检查网络和播放权限，等网易云缓存完整后重试。');
+  const deadline = new Promise<never>((_, reject) => {
+    tick = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - started) / 1000);
+      if (cancelled() || elapsed >= 30) reject(failure());
+      else waiting?.(elapsed);
+    }, 1000);
+  });
+  try {
+    const cache = local(), stream = online();
+    // A miss from either source waits for the other, a hit returns immediately.
+    const data = await Promise.race([cache.then(c => c ?? stream), stream.then(s => s ?? cache), deadline]);
+    if (!data) throw failure();
+    return data;
+  } finally {
+    controller.abort();
+    clearTimeout(headStart!);
+    clearInterval(tick!);
   }
-  if (cached) return cached;
-  const stream = await fetchStreamAudio(id).catch(() => null);
-  if (stream) return stream;
-  if (unreadable) {
-    const dir = (await songCacheDir(client))?.replace(/\//g, '\\');
-    throw new SourceError(`无法读取网易云的缓存目录${dir ? `（${dir}）` : ''}，也无法在线获取这首歌曲`,
-      '请检查网易云“设置 → 下载设置 → 缓存目录”能否打开，或登录网易云后重试。');
-  }
-  for (let i = 0; i < 90 && !cancelled(); i++) {
-    await sleep(2000);
-    const c = await readCachedAudio(client, id).catch(() => null);
-    if (c) return c;
-  }
-  throw new Error('无法获取这首歌曲的完整音频');
 }

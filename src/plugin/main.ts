@@ -73,10 +73,10 @@ void checkPack();
 startUpdates(config.autoUpdate);
 
 /** A song being prepared: the one to show (urgent), or the next one ahead. */
-interface Job { id: number; cancelled: boolean; urgent: boolean; progress?: (stage: Stage, progress: number) => void }
+interface Job { id: number; cancelled: boolean; urgent: boolean; progress?: (stage: Stage | 'read' | 'details', progress: number) => void }
 /** A song read and prepared, with its audio (for the aligner pack) and whether its word times came from the pack. */
 interface Gathered { song: PreparedSong; audio: ArrayBuffer; wordsFromPack: boolean }
-interface Ahead { job: Job; done: Promise<Gathered | null> }
+interface Ahead { job: Job; done: Promise<Gathered | { error: unknown }> }
 
 function start(client: Client): void {
   const clock = new ProgressClock();
@@ -104,6 +104,8 @@ function start(client: Client): void {
   /** Why no renderer could be made. Kept until an opening or 重试 asks again, not at every change of the store. */
   let rendererError: SourceError | null = null;
   let preparing: Job | null = null;
+  // Leave the error and retry button in place across unrelated store notifications.
+  let failedSong: number | undefined;
   /** The next song being prepared in the background (prefetchNext). */
   let ahead: Ahead | null = null;
   const ready = new Map<number, PreparedSong>();
@@ -571,11 +573,12 @@ function start(client: Client): void {
    * otherwise (the next song, ahead) in short slices in the time the MV's frames leave over.
    */
   async function gather(song: PlayingSong, job: Job): Promise<Gathered> {
-    const [audio, lyric, wiki, chorus, cover] = await Promise.all([
-      getAudio(client, song.id, () => job.cancelled), fetchLyric(song.id), fetchWiki(song.id), fetchChorus(song.id), loadCover(song.cover),
+    const [audio, lyric, wiki, chorus, cover, packReady] = await Promise.all([
+      getAudio(client, song.id, () => job.cancelled, seconds => job.progress?.('read', seconds))
+        .then(data => { job.progress?.('details', 0); return data; }),
+      fetchLyric(song.id), fetchWiki(song.id), fetchChorus(song.id), loadCover(song.cover),
+      Promise.race([checkPack(), new Promise<false>(resolve => setTimeout(() => resolve(false), 8000))]),
     ]);
-    if (job.cancelled) throw new Cancelled();
-    const packReady = await checkPack();
     if (job.cancelled) throw new Cancelled();
     const source = timingOf(config, song.id);
     let wordsFromPack = false;
@@ -661,7 +664,7 @@ function start(client: Client): void {
       done: gather(next, job).then(g => {
         if (!job.urgent && !job.cancelled) keep(g);
         return g;
-      }, () => null).finally(() => { if (ahead === entry) ahead = null; }),
+      }, error => ({ error })).finally(() => { if (ahead === entry) ahead = null; }),
     };
     ahead = entry;
   }
@@ -687,6 +690,7 @@ function start(client: Client): void {
     ahead = null;
     const job: Job = taken?.job ?? { id: song.id, cancelled: false, urgent: true };
     job.urgent = true;
+    failedSong = undefined;
     preparing = job;
     resting = false;
     pushState();
@@ -699,17 +703,21 @@ function start(client: Client): void {
       let prepared = ready.get(song.id);
       if (prepared && sources.get(prepared) !== timingOf(config, song.id)) prepared = undefined;
       if (!prepared) {
-        overlay.status('正在读取歌曲…', { progress: 0.03 });
+        overlay.status(taken ? '正在准备预加载的歌曲…' : '正在读取歌曲…', { progress: 0.03 });
         // (A dropped job's beat tracking keeps reporting, and a job for the OBS page may outlive a failure to make the
         // MV page's renderer: the message on the page stays.)
         job.progress = (stage, p) => {
-          if (rendererError || job.cancelled) return;
+          if (rendererError || job.cancelled || preparing !== job) return;
+          if (stage === 'read') return overlay.status(`正在获取完整音频… 已等 ${p} 秒`, { progress: 0.05 });
+          if (stage === 'details') return overlay.status('正在读取歌曲信息…', { progress: 0.07 });
           overlay.status(
             stage === 'decode' ? '正在解码音频…' : stage === 'beats' ? '正在识别节拍…' : '正在分析节拍与段落…',
             { progress: stage === 'decode' ? 0.08 : stage === 'beats' ? 0.1 + 0.1 * p : 0.2 + 0.68 * p },
           );
         };
         const loaded = taken && await taken.done;
+        if (job.cancelled) return;
+        if (loaded && 'error' in loaded) throw loaded.error;
         const g = loaded && sources.get(loaded.song) === timingOf(config, song.id) ? loaded : await gather(song, job);
         if (job.cancelled) return;
         keep(g);
@@ -745,7 +753,12 @@ function start(client: Client): void {
       prefetchNext();
     } catch (e) {
       // (The song comes off the player: 重试 used to find it “already showing” and uncover a dead canvas — black.)
-      if (!(e instanceof Cancelled)) { player?.unload(); if (!rendererError) failed(e); }
+      if (preparing === job && !job.cancelled && !(e instanceof Cancelled)) {
+        failedSong = job.id;
+        job.cancelled = true;
+        player?.unload();
+        if (!rendererError) failed(e);
+      }
     } finally {
       if (preparing === job) preparing = null;
     }
@@ -863,7 +876,7 @@ function start(client: Client): void {
     const s = playingSong(client.store);
     // (With the MV page closed, the song the OBS page has is what counts.)
     const has = overlay.visible ? player?.song?.id : obsSong?.song.id;
-    if (s && s.id !== has && s.id !== preparing?.id) void prepareCurrent();
+    if (s && s.id !== has && s.id !== preparing?.id && s.id !== failedSong) void prepareCurrent();
     // (The list or the place in it changed: what comes next may have.)
     else if (moved) prefetchNext();
   });

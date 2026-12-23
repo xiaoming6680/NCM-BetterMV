@@ -46,12 +46,14 @@
 
 ## 整首歌的音频
 
-- 客户端把正在播放的歌完整缓存为 `<缓存目录>\Cache\<歌曲ID>-<音质码>-<md5>.uc`，内容逐字节异或 0xA3 即原文件（实测 FLAC）。旁边的 `.idx` 是 JSON `{"size":…, "zone":["0 size-1"]}`，zone 覆盖全长才算下载完。
+- 客户端把正在播放的歌完整缓存为 `<缓存目录>\Cache\<歌曲ID>-<音质码>-<md5>.uc`，内容逐字节异或 0xA3 即原文件（实测 FLAC）。旁边的 `.idx` 是 JSON `{"size":…, "zone":["0 size-1"]}`，zone 覆盖全长且文件实际长度与 size 相符时直接使用。仍在播放的歌曲可能已写完 .uc，却缺少 .idx，或索引尚未更新。索引不能确认完整性时，先排除空文件和已知长度不符的文件，再分片计算还原后音频的 MD5，与文件名中的 32 位十六进制值一致才使用。该值只用于核对缓存完整性。不要用目录列表中的文件长度判断写入进度，打开中的文件可能显示旧长度。
 - 缓存目录即“设置 → 下载设置 → 缓存目录”，默认 `%LOCALAPPDATA%\NetEase\CloudMusic\Cache`，歌在 `…\Cache\Cache`。客户端启动时用它调 `storage.init`，SDK 的 `Storage.cacheDir` 和 redux 的 `setting.cacheDir` 都是它。插件按这个顺序查找（`src/plugin/source.ts`），不写死路径。
 - 这项设置存在 `%LOCALAPPDATA%\NetEase\CloudMusic\webapp91x64\Local Storage\leveldb`（源 `orpheus://orpheus`，键 `setting`），经原生 `EncryptData.encode` 加密，客户端外读不了。所以插件找到缓存目录后写一份 `<BetterNCM 数据目录>\BetterMV\ncm-cache.json`（`{"songs": "…\\Cache"}`）。开发工具（`vite.config.ts`、`tools/aligner/eval.py`，共用 `tools/ncm-cache.ts` / `tools/aligner/ncm_cache.py`）按顺序找：环境变量 `BMV_NCM_CACHE` → 这份记录 → 默认目录。数据目录不在 `C:\betterncm` 时设 `BETTERNCM_PROFILE`。
 - 修改缓存目录会清空旧缓存：确认后客户端执行 `setting.update({cacheDir: 新, oldCacheDir: 旧})` 并 `App.exitApp(restart)`，旧目录在十几秒内被原生代码清空，不进回收站；下次启动若 `oldCacheDir` 非空，再对旧目录调一次 `Storage.clearCache({path})`。要保留旧缓存必须事先复制。BetterNCM 环境下不会自动重启，且第一次写入可能没进 leveldb。
 - 耗时（《Clarity》24 MB）：读 281 ms，异或 17 ms，`OfflineAudioContext(1,1,22050).decodeAudioData` 440 ms。
-- 备用来源：带 cookie 请求 `https://music.163.com/api/song/enhance/player/url/v1?ids=[id]&level=standard&encodeType=mp3` 得到完整 128k 地址（不带 cookie 返回 404）。
+- 备用来源：带 cookie 请求 `https://music.163.com/api/song/enhance/player/url/v1?ids=[id]&level=standard&encodeType=mp3` 得到完整 128k 地址（不带 cookie 返回 404）。缓存首次未命中或 1.8 秒未返回时开始请求，等待在线音频期间每隔 3 秒复查本地。任一来源先拿到完整歌曲即可继续，拒绝试听、部分响应及已知长度不符的流。取音频至多等 30 秒。失败后保留重试入口，同一首的播放状态通知不会自动重开任务。
+
+原曲实测（网易云 3.1.37）在缺少索引时，旧读取器跳过了 36,030,947 字节的完整 FLAC。新构建在客户端进入 MV 并实播。隔离 Edge 测试禁用在线音频后，从同一份缓存解码出 162.19 秒。合成缓存和超时回归见 tools/source.test.ts。
 
 ## 实时音频
 

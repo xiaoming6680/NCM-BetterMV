@@ -13,6 +13,7 @@
     "pack": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pack-plugin.ps1"
   },
   "dependencies": {
+    "js-md5": "0.11.0",
     "lamejs": "1.2.1",
     "three": "^0.186.0"
   },

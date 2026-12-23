@@ -228,7 +228,7 @@ C:\betterncm\BetterMV\aligner\
 <details>
 <summary><b>需要联网吗？会上传哪些内容？</b></summary>
 
-音频使用网易云的本地缓存，未缓存完整或缓存目录无法读取时，按标准音质向网易云获取；歌词、封面和曲风标签同样来自网易云。对齐包从 GitHub 下载一次，之后在本机运行。检查更新每天访问一次 GitHub，可在设置中关闭。所有画面在本机生成，不上传任何数据。
+BetterMV 优先读取网易云的本地缓存。缓存不完整、读取慢或目录打不开时，会同时向网易云申请标准音质。30 秒内仍未取得完整音频，可以等歌曲缓存好再点“重试”。歌词、封面和曲风标签同样来自网易云。对齐包从 GitHub 下载一次，之后在本机运行。检查更新每天访问一次 GitHub，可在设置中关闭。所有画面在本机生成，不上传任何数据。
 
 </details>
 
@@ -289,6 +289,6 @@ bun run pack     # 打包为 dist/ncm-better-mv.plugin
 
 ## 开源协议
 
-GPL-3.0-or-later。内置字体 Archivo、Bodoni Moda、Cormorant Garamond、得意黑（Smiley Sans）、霞鹜文楷 Lite、站酷庆科黄油体、马善政毛笔楷书和站酷快乐体均使用 SIL Open Font License 1.1（`public/fonts/OFL.txt`），打包进插件的 three.js 使用 MIT 协议。可选对齐包中的 MMS-FA 模型来自 Meta，使用 CC BY-NC 4.0（不可商用）；节拍模型 Beat This! 来自 JKU Linz 计算感知研究所，使用 MIT 协议；鼓点模型来自 ADTOF（M. Zehren、M. Alunno、P. Bientinesi），使用 CC BY-NC-SA 4.0（不可商用），署名和说明随模型放在 `models` 文件夹中；其余组件见包内的 `LICENSES.txt`。
+GPL-3.0-or-later。内置字体 Archivo、Bodoni Moda、Cormorant Garamond、得意黑（Smiley Sans）、霞鹜文楷 Lite、站酷庆科黄油体、马善政毛笔楷书和站酷快乐体均使用 SIL Open Font License 1.1（`public/fonts/OFL.txt`），打包进插件的 three.js 和 js-md5 使用 MIT 协议。可选对齐包中的 MMS-FA 模型来自 Meta，使用 CC BY-NC 4.0（不可商用）；节拍模型 Beat This! 来自 JKU Linz 计算感知研究所，使用 MIT 协议；鼓点模型来自 ADTOF（M. Zehren、M. Alunno、P. Bientinesi），使用 CC BY-NC-SA 4.0（不可商用），署名和说明随模型放在 `models` 文件夹中；其余组件见包内的 `LICENSES.txt`。
 
 作者 [XIAOMING6680](https://github.com/xiaoming6680)。

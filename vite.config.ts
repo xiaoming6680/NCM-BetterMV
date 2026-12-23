@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from 'vite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { ncmCacheDir } from './tools/ncm-cache.ts';
 
 // Dev harness only. Serves what the plugin will get inside NetEase: the client's cached audio of a song
@@ -27,23 +28,33 @@ function localFiles(prefix: string, root: string): Plugin {
 const CACHE = ncmCacheDir();
 const API = 'https://music.163.com';
 
-/** Complete cached copies: songId → file name (highest quality code wins). */
-function cachedSongs(): Map<string, string> {
-  const out = new Map<string, { name: string; rank: number }>();
+/** Only keep audio for a single-song request. The list needs just the IDs. */
+function cachedSongs(only?: string) {
+  const out = new Map<string, { rank: number; audio?: Buffer }>();
   for (const name of fs.readdirSync(CACHE)) {
-    const m = name.match(/^(\d+)-(\d+)-[0-9a-f]+\.uc$/i);
-    if (!m) continue;
+    const m = name.match(/^(\d+)-(\d+)-([0-9a-f]+)\.uc$/i);
+    if (!m || (only && m[1] !== only)) continue;
+    const rank = Number(m[2]);
+    if (rank <= (out.get(m[1])?.rank ?? -1)) continue;
+    let size = 0, complete = false;
     try {
       const idx = JSON.parse(fs.readFileSync(path.join(CACHE, name.replace(/\.uc$/i, '.idx')), 'utf8'));
-      const size = Number(idx.size);
-      const zones: string[] = idx.zone || [];
-      if (!(zones.length === 1 && zones[0] === `0 ${size - 1}`)) continue; // only fully downloaded songs
-    } catch { continue; }
-    const rank = Number(m[2]);
-    const prev = out.get(m[1]);
-    if (!prev || rank > prev.rank) out.set(m[1], { name, rank });
+      if (Number.isSafeInteger(+idx.size) && +idx.size > 0) size = +idx.size;
+      complete = size > 0 && Array.isArray(idx.zone) && idx.zone.length === 1 && idx.zone[0] === `0 ${size - 1}`;
+    } catch { /* NetEase can finish writing the song before flushing the index. */ }
+    try {
+      const file = path.join(CACHE, name);
+      if (size && fs.statSync(file).size !== size) continue;
+      if (complete && !only) { out.set(m[1], { rank }); continue; }
+      if (!complete && m[3].length !== 32) continue;
+      const audio = fs.readFileSync(file);
+      if (!audio.length || (size && audio.length !== size)) continue;
+      for (let i = 0; i < audio.length; i++) audio[i] ^= 0xa3;
+      if (!complete && createHash('md5').update(audio).digest('hex') !== m[3].toLowerCase()) continue;
+      out.set(m[1], { rank, audio: only ? audio : undefined });
+    } catch { /* the cache entry may have disappeared */ }
   }
-  return new Map(Array.from(out, ([id, v]) => [id, v.name]));
+  return out;
 }
 
 /**
@@ -85,10 +96,8 @@ function ncm(): Plugin {
           if (kind === 'list') return json(res, Array.from(cachedSongs().keys()));
           if (!id || !/^\d+$/.test(id)) return next();
           if (kind === 'audio') {
-            const name = cachedSongs().get(id);
-            if (!name) { res.statusCode = 404; return res.end('not cached'); }
-            const buf = fs.readFileSync(path.join(CACHE, name));
-            for (let i = 0; i < buf.length; i++) buf[i] ^= 0xa3;
+            const buf = cachedSongs(id).get(id)?.audio;
+            if (!buf) { res.statusCode = 404; return res.end('not cached'); }
             const flac = buf.subarray(0, 4).toString('latin1') === 'fLaC';
             res.setHeader('Content-Type', flac ? 'audio/flac' : 'audio/mpeg');
             res.setHeader('Content-Length', String(buf.length));

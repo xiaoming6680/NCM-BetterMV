@@ -14,8 +14,14 @@ export default defineConfig({
   define: { __VERSION__: JSON.stringify(manifest.version) },
   plugins: [{
     name: 'better-mv-manifest',
-    generateBundle() {
+    generateBundle(_, bundle) {
       this.emitFile({ type: 'asset', fileName: 'manifest.json', source: JSON.stringify(manifest, null, 2) + '\n' });
+      // Append after minification, which strips even license comments from the script.
+      const script = bundle['bettermv.js'];
+      if (script?.type === 'chunk') {
+        const license = fs.readFileSync(path.resolve(import.meta.dirname, 'node_modules/js-md5/LICENSE.txt'), 'utf8');
+        script.code += '\n/*! js-md5\n' + license + '\n*/\n';
+      }
     },
   }],
   build: {
