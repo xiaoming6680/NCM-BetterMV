@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Spectrogram } from '../src/scenes/viz.ts';
 import type { InstancedBufferGeometry, Mesh, Points } from 'three';
 import { PlaybackMeter, rendererName } from '../src/plugin/performance.ts';
 import { prepareTowers, Towers } from '../src/scenes/cityTowers.ts';
@@ -20,11 +21,11 @@ test('slow page and slow drawing are distinguished and the last incident survive
   for (let t = 0; t <= 2000; t += 10) {
     if (t % 100 === 0) meter.gpu(0.88);
     if (t % 250 === 0) meter.progress(t);
-    meter.tick(t, t % 100 ? null : 2, 0, 'test', true, '播放中');
+    meter.tick(t, t % 100 ? null : 2, 0, 'test', 'analysing', '播放中');
     if (t < 2000) assert.equal(meter.incident, null);
   }
   const incident = meter.incident!;
-  assert.deepEqual(meter.current, { state: '播放中', page: 100, drawn: 10, gap: 10, drawGap: 100, progressGap: 250, cpuMs: 2, gpuMs: 0.9, cap: 0, ahead: true, device: 'test' });
+  assert.deepEqual(meter.current, { state: '播放中', page: 100, drawn: 10, gap: 10, drawGap: 100, progressGap: 250, cpuMs: 2, gpuMs: 0.9, cap: 0, ahead: 'analysing', device: 'test' });
   assert.ok(incident.at > 0);
   for (let t = 2010; t <= 3000; t += 10) meter.tick(t, t % 40 ? null : 1, 0, 'test', false, '播放中');
   assert.equal(meter.incident?.drawn, 10);
@@ -95,4 +96,40 @@ test('a dropped frame retries, consecutive failures stop, and reopening keeps a 
   assert.equal(meter.fault, record);
   assert.ok(fail());
   assert.equal(meter.fault!.count, 1);
+});
+
+test('scenes sharing one spectrum spend a single prefetch budget per frame, including after seeking', t => {
+  let time = 0;
+  t.mock.method(performance, 'now', () => ++time);
+  const st = { left: new Int16Array(22050), right: new Int16Array(22050), rate: 22050 };
+  const spec = () => Spectrogram.of(st, 180, 64, 30);
+  const ready = () => {
+    const s = spec();
+    let count = 0;
+    for (let i = 0; i < s.length; i++) if (s.ready(i)) count++;
+    return count;
+  };
+  spec().prefetch(0, .8);
+  const first = ready();
+  assert.ok(first > 0);
+  for (let i = 1; i < 14; i++) spec().prefetch(0, .8);
+  assert.equal(ready(), first);
+  for (let i = 1; i <= 400; i++) spec().prefetch(i / 300, .8);
+  assert.ok(spec().ready(12 * 60), 'cover upcoming relief columns');
+  assert.ok(!spec().ready(45 * 60), 'leave distant columns alone');
+  for (let i = 0; i < 400; i++) spec().prefetch(114 + i / 300, .8);
+  assert.ok(spec().ready(108 * 60), 'cover the recent history sampled by kaleido after a seek');
+  assert.ok(spec().ready(125 * 60));
+});
+
+test('exiting an MV keeps the most recent playing sample apart from the live view and low-frame record', () => {
+  const m = new PlaybackMeter();
+  for (let i = 0; i <= 100; i++) m.tick(i * 10, 1, 0, 'GPU', 'reading', '播放中');
+  const last = m.current;
+  assert.equal(last?.ahead, 'reading');
+  for (let i = 101; i <= 205; i++) m.tick(i * 10, null, 0, 'GPU', false, '已暂停');
+  m.reset();
+  assert.equal(m.current, null);
+  assert.equal(m.incident, null);
+  assert.deepEqual(m.lastPlayback?.sample, last);
 });

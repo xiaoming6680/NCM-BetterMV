@@ -1256,6 +1256,8 @@ function hostIsDark(view: HTMLElement): boolean {
 
 /** What the settings page shows about the running plugin, from outside the view. */
 export interface SettingsStatus {
+  /** BetterNCM builds its settings once, often before NetEase has a current song. */
+  currentSong?: () => { id: number; name: string } | null | undefined;
   device?: () => string;
   meter?: PlaybackMeter;
   /** The client's song cache folder; null when none was found, undefined while NetEase's modules aren't found yet. */
@@ -1332,7 +1334,8 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   };
   /** Everything shown twice (on 开始使用 or the MV page's home, and in its own section) follows a change made in either. */
   const synced: Array<() => void> = [];
-  const sync = () => synced.forEach(fn => fn());
+  const songSync: Array<() => void> = [];
+  const sync = () => { synced.forEach(fn => fn()); songSync.forEach(fn => fn()); };
 
   /**
    * A section; returns it (rows go in a rounded group made with `group`). A section named as its page shows no title of
@@ -1403,7 +1406,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
    * A milliseconds stepper: − / the value (typed, or ↑ ↓ 10 ms) / +, held buttons repeating, and 归零. `get` / `set`
    * read and store the value; `less` / `more` title the buttons.
    */
-  const msStepper = (get: () => number, set: (ms: number) => void, min: number, max: number, by: number, less: string, more: string) => {
+  const msStepper = (get: () => number, set: (ms: number) => void, min: number, max: number, by: number, less: string, more: string, updates = synced) => {
     const host = el('div', 'bmv-row-c');
     host.style.margin = '0';
     const stepper = el('div', 'bmv-stepper');
@@ -1431,7 +1434,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
         e.preventDefault();
         b.setPointerCapture(e.pointerId);
         apply(get() + d);
-        const again = (wait: number) => { timer = window.setTimeout(() => { apply(get() + d); again(60); }, wait); };
+        const again = (wait: number) => { timer = window.setTimeout(() => { if (b.isConnected) { apply(get() + d); again(60); } }, wait); };
         again(400);
       };
       b.onpointerup = b.onpointercancel = b.onlostpointercapture = stop;
@@ -1448,7 +1451,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
     stepper.append(step('minus', -by, less), input, step('plus', by, more));
     host.append(stepper, el('span', 'bmv-unit', 'ms'), zero);
     // (Not while it is being typed in.)
-    synced.push(() => { if (document.activeElement !== input) show(); });
+    updates.push(() => { if (document.activeElement !== input) show(); });
     show();
     return host;
   };
@@ -1465,10 +1468,11 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   brief ? undefined : '画面早于声音时调大，蓝牙耳机通常需 +150～250 ms');
   const qualityRow = (host: HTMLElement, brief = false) => row(host, '画质', segmented('quality', [['auto', '自动'], ['high', '高'], ['mid', '中'], ['low', '低']]), '画面卡顿时调低',
     brief ? undefined : '“自动”在显卡吃力时降低清晰度，最低为一半像素');
-  // On the MV page: the playing song arranged anew, at once.
+  // The MV panel rearranges in place. The plugin page also opens the result.
   const rerollRow = (host: HTMLElement) => {
-    const again = button('换一种', () => {
+    const again = button(compact ? '换一种' : '换一种并打开 MV', () => {
       actions.reroll!();
+      if (!compact) return;
       again.textContent = '已重新编排';
       window.setTimeout(() => { again.textContent = '换一种'; }, 1400);
     });
@@ -1481,7 +1485,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       if (ms) config.lyricDelays[key] = ms; else delete config.lyricDelays[key];
       plugin.setConfig('lyricDelays', JSON.stringify(config.lyricDelays));
       onChange(config);
-    }, -3000, 3000, 50, '歌词提前 50 ms', '歌词推后 50 ms'), brief ? '仅对这首歌生效' : undefined,
+    }, -3000, 3000, 50, '歌词提前 50 ms', '歌词推后 50 ms', songSync), brief ? '仅对这首歌生效' : undefined,
     brief ? undefined : `仅对“${s.name}”生效，歌词晚于演唱时调小`);
   };
   const songRow = (host: HTMLElement, id: number, kind: 'style' | 'timing') => {
@@ -1494,12 +1498,27 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       const b = el('button', '', name);
       b.onclick = () => { saveSong(config, id, patch); sync(); onChange(config); };
       const paint = () => b.setAttribute('aria-pressed', String(value === (style ? config.songs[id]?.style ?? 'global' : timingOf(config, id))));
-      synced.push(paint);
+      songSync.push(paint);
       paint();
       ctl.append(b);
     }
     return row(host, style ? '本曲风格' : '逐字时间', ctl, undefined,
       style ? undefined : '自动保留网易云逐字时间，对齐包检测到连续错行时才会纠正。选择音频对齐可重新计算每个字。');
+  };
+  // Mount new rows on track changes. Each handler stays bound to the track displayed when it was created.
+  const songSlots: Array<(s?: { id: number; name: string }) => void> = [];
+  const songSlot = (host: HTMLElement, fill: (g: HTMLElement, s: { id: number; name: string }) => void, home = false) => {
+    const slot = el('div', 'bmv-song-settings');
+    host.append(slot);
+    songSlots.push(s => {
+      slot.replaceChildren();
+      if (!s) {
+        if (home) slot.append(el('div', 'bmv-sec-note', '播放歌曲后，可在这里单独调整风格和歌词。'));
+        return;
+      }
+      slot.append(el('div', 'bmv-sec-note', s.name || '当前歌曲'));
+      fill(group(slot), s);
+    });
   };
   const QUALITY_NAME: Record<Config['quality'], string> = { auto: '自动', high: '高', mid: '中', low: '低' };
 
@@ -1509,6 +1528,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   row(picture, '画面编排', segmented('arrange', [['random', '每次不同'], ['fixed', '固定']]), '再次播放时是否重新编排');
   row(picture, '音乐前景', toggle('musicLayer', '音乐前景'), '律动风格中，频谱、波形和拍点随音乐进出。强拍时频谱环绕晶体或暗星，快切时歌词保持连贯');
   latencyRow(picture);
+  if (!compact && status.currentSong) songSlot(picture.parentElement!, (g, s) => songRow(g, s.id, 'style'));
 
   page('perf', '性能', () => `${QUALITY_NAME[config.quality]}画质` + (config.fpsCap ? `，${config.fpsCap} 帧` : ''));
   const perf = group(section('性能'));
@@ -1525,18 +1545,21 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       row(info, title, el('span'), undefined, detail);
       return (value: string) => { if (detail.textContent !== value) detail.textContent = value; };
     };
-    const device = field('MV 渲染设备'), live = field('当前表现'), recent = field('最近一次持续低帧');
+    const device = field('MV 渲染设备'), live = field(compact ? '当前表现' : '当前或上次播放'), recent = field('最近一次持续低帧');
     const fault = field('最近一次绘制异常');
     const format = (s: FrameSample) => [
       s.state, '页面 ' + s.page + ' 次/秒', 'MV ' + s.drawn + ' 帧/秒', '页面最长间隔 ' + s.gap + ' ms',
       ...(s.state === '播放中' ? ['绘制最长间隔 ' + s.drawGap + ' ms', '进度最长间隔 ' + s.progressGap + ' ms'] : []),
       ...(s.cpuMs === null ? [] : ['MV 主线程 ' + s.cpuMs + ' ms/帧']),
       ...(s.gpuMs === null ? [] : ['GPU ' + s.gpuMs + ' ms/帧']),
-      s.cap ? '上限 ' + s.cap + ' 帧' : '不限帧', ...(s.ahead ? ['正在分析下一首'] : []),
+      s.cap ? '上限 ' + s.cap + ' 帧' : '不限帧', ...(s.ahead ? [s.ahead === 'reading' ? '正在读取下一首' : '正在分析下一首'] : []),
     ].join(' · ');
     refreshPerformance = () => {
       device(status.device?.() || '打开 MV 后显示');
-      live(stats.current ? format(stats.current) : compact ? '等待采样…' : '请在 MV 页面查看实时数据');
+      const previous = stats.lastPlayback;
+      live(stats.current ? format(stats.current) : compact ? '等待采样…' : previous
+        ? '上次播放 · ' + new Date(previous.at).toLocaleTimeString() + '\n' + format(previous.sample)
+        : '播放 MV 后显示');
       const f = stats.fault;
       fault(f ? [new Date(f.at).toLocaleTimeString(), Number.isFinite(f.time) ? clock(f.time) : '', f.scene && SCENE_NAME[f.scene],
         f.type, '连续 ' + f.count + ' 帧'].filter(Boolean).join(' · ') : '本次启动以来未记录到');
@@ -1558,6 +1581,10 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   page('lyrics', '歌词与对齐', () => (packState.kind === 'ready' ? '对齐包已安装' : packState.kind === 'installing' ? '正在下载对齐包' : packState.kind === 'outdated' ? '对齐包需要更新' : '对齐包未安装'));
   const words = group(section('歌词与对齐'));
   if (song) { songRow(words, song.id, 'timing'); lyricDelayRow(words, song); }
+  if (!compact && status.currentSong) songSlot(words.parentElement!, (g, s) => {
+    songRow(g, s.id, 'timing');
+    lyricDelayRow(g, s);
+  });
   row(words, '关键词动效', toggle('wordEffects', '关键词动效'), '随词出现冰晶、闪电、水波、心跳等效果');
   const font = config.lyricFont;
   const picker = el('input');
@@ -1744,7 +1771,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   pack.style.margin = '0';
   packInto(pack, true);
   row(words, '对齐包', pack, undefined,
-    '按音频识别节拍、鼓点和逐字时间。已有逐字时间的歌可在 MV 页选择重新对齐。在本机运行，每首歌首次播放时分析数秒至半分钟。');
+    '按音频识别节拍、鼓点和逐字时间。已有逐字时间的歌可在“逐字时间”里选择音频对齐。在本机运行，每首歌首次播放时分析数秒至半分钟。');
 
   let updateState: UpdateState = { kind: 'idle' };
   follow(watchUpdate, st => { updateState = st; });
@@ -1954,8 +1981,12 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
     s.timer = window.setTimeout(() => { if (s.token !== token) return; place(); watch(); }, wasOn ? 0 : 320);
   };
   /** A grid of sketches, each on or off; resting on one shows its card. */
+  const pendingSketches = new Map<HTMLElement, Array<() => void>>();
   const tiles = <T extends { id: string; name: string }>(items: T[], image: (it: T) => string, isOff: (it: T) => boolean, flip: (it: T, b: HTMLElement) => void, card: (it: T, b: HTMLElement) => void) => {
     const grid = el('div', 'bmv-tiles');
+    const owner = current!.root;
+    const pending = pendingSketches.get(owner) ?? [];
+    pendingSketches.set(owner, pending);
     for (const info of items) {
       const b = el('button', 'bmv-tile');
       const frame = el('span', 'bmv-tile-img');
@@ -1964,7 +1995,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       // Decoded off the main thread; not lazy: an image without a box (display: none until loaded) is never fetched.
       img.decoding = 'async';
       img.onload = () => img.classList.add('is-ready');
-      void preview(image(info)).then(url => { if (url) img.src = url; });
+      pending.push(() => void preview(image(info)).then(url => { if (url) img.src = url; }));
       const check = el('span', 'bmv-check');
       check.innerHTML = icon('check', 12, 2.6);
       frame.append(img, check);
@@ -2024,6 +2055,11 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
     return k;
   };
   const shown = (root: HTMLElement) => {
+    const pending = pendingSketches.get(root);
+    if (pending) {
+      pendingSketches.delete(root);
+      for (const load of pending) load();
+    }
     stopPerf();
     if (root.dataset.page === 'perf' && status.meter) {
       refreshPerformance();
@@ -2039,7 +2075,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   const inOrder = (a: Page, b: Page) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id);
 
   if (!compact) {
-    // 开始使用: how to open the MV, whether everything it needs works, the two most-used settings, the scenes.
+    // 开始使用: the current song and common controls, how to open the MV, status and scene previews.
     const start = page('start', '开始使用');
     pages.unshift(pages.pop()!);
     start.root.append(el('div', 'bmv-pg-lead', '为正在播放的歌曲实时生成 3D MV。'));
@@ -2049,6 +2085,20 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
     start.root.append(cols);
 
     into = colA;
+    if (status.currentSong) {
+      songSlot(section('当前歌曲'), (g, s) => {
+        if (actions.reroll) rerollRow(g);
+        songRow(g, s.id, 'style');
+        songRow(g, s.id, 'timing');
+        lyricDelayRow(g, s, true);
+      }, true);
+      into = colB;
+      const common = group(section('常用'));
+      styleRow(common, true);
+      latencyRow(common, true);
+      qualityRow(common, true);
+      into = colA;
+    }
     const open = group(section('打开 MV', undefined, '首次打开一首歌时需分析数秒。'));
     // The button as it looks above NetEase's play bar.
     const sample = el('span', 'bmv-mvbtn-sample');
@@ -2167,6 +2217,36 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       const p = pages.find(x => x.id === id);
       if (p) shown(p.root);
     };
+    let lastSong: { id: number; name: string } | undefined;
+    let mounted = false;
+    let savedOff = config.off, savedLooks = config.offLooks;
+    const refreshSettings = () => {
+      // Merge toggles applied from the MV panel without discarding this page's unapplied edits.
+      if (savedOff !== config.off || savedLooks !== config.offLooks) {
+        const merge = <T extends string>(draft: Set<T>, before: T[], after: T[]) => {
+          for (const id of before) if (!after.includes(id)) draft.delete(id);
+          for (const id of after) if (!before.includes(id)) draft.add(id);
+        };
+        merge(off, savedOff, config.off);
+        merge(offLooks, savedLooks, config.offLooks);
+        savedOff = config.off;
+        savedLooks = config.offLooks;
+        // Two valid drafts can disable each other's last enabled scene. Keep the saved one.
+        if (off.size >= SCENES.length) off.delete((SCENES.find(s => !savedOff.includes(s.id)) ?? SCENES[0]).id);
+        refresh();
+      }
+      const next = status.currentSong?.() ?? undefined;
+      if (!mounted || next?.id !== lastSong?.id || next?.name !== lastSong?.name) {
+        mounted = true;
+        lastSong = next;
+        songSync.length = 0;
+        for (const render of songSlots) render(next);
+      }
+      sync();
+      refreshKeys();
+    };
+    view.addEventListener('bmv-sync', refreshSettings);
+    refreshSettings();
     go('start');
 
     // The host's theme is known once the page is in it, and followed while it is (NetEase's theme can change). The
@@ -2187,7 +2267,7 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
     const look = () => {
       if (view.isConnected) {
         // Each time BetterNCM shows the page again, 开始使用 looks again.
-        if (!seen) checkStatus();
+        if (!seen) { refreshSettings(); checkStatus(); }
         if (view.querySelector('.bmv-pg.is-current[data-page="perf"]')) refreshPerformance();
         seen = true;
         const theme = hostIsDark(view) ? 'dark' : 'light';
@@ -2266,8 +2346,5 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   }
   sync();
 
-  // The sketches load in the background while the page is read.
-  for (const s of SCENES) void preview(s.id);
-  for (const l of LOOKS) void preview(`look-${l.id}`);
   return view;
 }

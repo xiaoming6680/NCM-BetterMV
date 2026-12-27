@@ -322,6 +322,8 @@ body.bmv-covers-rnp > #rnp-view{visibility:hidden!important;pointer-events:none!
 .bmv-sec-h{display:flex;align-items:center;gap:10px;min-height:22px;padding:0 4px 7px}
 .bmv-sec-title{font-size:13px;font-weight:600}
 .bmv-sec-aside{display:flex;align-items:center;gap:12px;margin-left:auto;font-size:12px;color:var(--t2)}
+.bmv-song-settings .bmv-sec-note{overflow-wrap:anywhere}
+.bmv-group+.bmv-song-settings:not(:empty){margin-top:16px}
 .bmv-sec-note{padding:0 4px 8px;font-size:12px;line-height:1.5;color:var(--t2)}
 .bmv-sub{padding:12px 4px 6px;font-size:12px;color:var(--t2)}
 .bmv-group{border-radius:10px;background:var(--group);box-shadow:inset 0 0 0 .5px var(--line)}

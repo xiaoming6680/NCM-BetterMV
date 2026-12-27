@@ -35,7 +35,6 @@ const KEY = '__betterMv';
 /** How long opening the MV page waits for the fonts: they style the words, and arrive late if they must. */
 const FONT_WAIT_MS = 10_000;
 const SECTION: Record<SectionLabel, string> = { intro: '前奏', verse: '主歌', pre: '预副歌', chorus: '副歌', drop: '高潮', build: '铺垫', break: '间奏', bridge: '桥段', outro: '尾奏' };
-const nextFrame = () => new Promise<void>(r => requestAnimationFrame(() => r()));
 
 async function readPluginFile(rel: string): Promise<ArrayBuffer> {
   const base = plugin.pluginPath.replace(/[\\/]+$/, '');
@@ -56,15 +55,27 @@ const sketch = (id: string) => {
   }
   return url;
 };
-const changed = (c: Config) => listeners.forEach(fn => fn(c));
+let settingsPage: HTMLElement | undefined;
+let newArrangement: (() => void) | undefined;
+const syncPage = () => settingsPage?.dispatchEvent(new Event('bmv-sync'));
+const changed = (c: Config) => { listeners.forEach(fn => fn(c)); syncPage(); };
 /** NetEase's internals, once found (the settings page shows where its song cache is). */
 let found: Client | null = null;
-const fontSource = (file: string) => readPluginFile('fonts/' + file);
+const fontSource = async (file: string) => {
+  const data = await readPluginFile('fonts/' + file);
+  // FontFace decodes a bundled CJK font synchronously in Chrome 91. Give each large
+  // face its own task even when the file bridge delivers several results together.
+  if (data.byteLength >= 512 * 1024) await yieldToPage();
+  return data;
+};
 const sceneFonts = () => loadFonts(fontSource, config.lyricFont.preset);
 const meter = new PlaybackMeter();
 let device = '';
 const performanceStatus = { meter, device: () => device };
-plugin.onConfig(() => settingsView(config, changed, sketch, false, undefined, { fonts: sceneFonts }, {
+plugin.onConfig(() => settingsPage = settingsView(config, changed, sketch, false, undefined, {
+  fonts: sceneFonts, reroll: () => newArrangement?.(),
+}, {
+  currentSong: () => found && playingSong(found.store),
   ...performanceStatus,
   cacheDir: () => (found ? songCacheDir(found) : Promise.resolve(undefined)),
 }));
@@ -73,7 +84,7 @@ void checkPack();
 startUpdates(config.autoUpdate);
 
 /** A song being prepared: the one to show (urgent), or the next one ahead. */
-interface Job { id: number; cancelled: boolean; urgent: boolean; progress?: (stage: Stage | 'read' | 'details', progress: number) => void }
+interface Job { id: number; cancelled: boolean; urgent: boolean; analysing?: boolean; progress?: (stage: Stage | 'read' | 'details', progress: number) => void }
 /** A song read and prepared, with its audio (for the aligner pack) and whether its word times came from the pack. */
 interface Gathered { song: PreparedSong; audio: ArrayBuffer; wordsFromPack: boolean }
 interface Ahead { job: Job; done: Promise<Gathered | { error: unknown }> }
@@ -84,6 +95,9 @@ function start(client: Client): void {
   client.bridge.appendRegisterCall('PlayProgress', 'audioplayer', clock.onProgress);
   client.bridge.appendRegisterCall('PlayState', 'audioplayer', clock.onState);
   found = client;
+  let settingsTrack = client.store.getState()?.playing;
+  newArrangement = () => { if (!download && !preparing && playingSong(client.store)) void open(true); };
+  syncPage();
   // (The OBS page's clock follows NetEase's: a stamp a second while playing, at once on a seek. Driven by NetEase's
   // events, not a timer, which a minimised window would slow to one a minute.)
   client.bridge.appendRegisterCall('PlayProgress', 'audioplayer', () => {
@@ -152,11 +166,7 @@ function start(client: Client): void {
   };
   /** The playing song arranged anew, now. */
   const reroll = () => {
-    const song = player?.song;
-    if (!song || !player) return;
-    plan(song, config, true);
-    describe(song);
-    void player.warm(nextFrame);
+    if (!download && !preparing && shownSong()) void prepareCurrent(true);
   };
   const overlay = new Overlay({
     onClose: () => leave(),
@@ -219,23 +229,32 @@ function start(client: Client): void {
     player!.load(song, styleFor(song, p.style), new Set(p.off as Array<SceneId | LookId>), undefined, undefined, p.lyricDelay, p.seed);
     pushState();
   };
-  /** plan() for the song the waiting view is readying: built a plate between pauses. False when the job was dropped. */
-  const planInSlices = async (song: PreparedSong, c: Config, job: Job): Promise<boolean> => {
+  /** Snapshot the settings used for this build. They can change again between plates. */
+  const planInSlices = async (song: PreparedSong, c: Config, job: Job, fresh: boolean): Promise<string | null> => {
+    // The first pause still has the old song. Later pauses can have a partially built replacement.
+    // Neither is safe to reuse until this job has finished building and warming the player.
+    plannedWith = '';
+    const key = planKey(c, song);
     look(c);
     lastPicture = NaN;
-    plannedWith = planKey(c, song);
-    const p = planFor(song, c);
-    if (!await player!.loadInSlices(yieldToPage, () => job.cancelled, song, styleFor(song, p.style), new Set(p.off as Array<SceneId | LookId>), p.lyricDelay, p.seed)) return false;
+    const p = planFor(song, c, fresh);
+    if (!await player!.loadInSlices(yieldToPage, () => job.cancelled, song, styleFor(song, p.style), new Set(p.off as Array<SceneId | LookId>), p.lyricDelay, p.seed) || job.cancelled) return null;
     pushState();
-    return true;
+    return key;
   };
   /** The MV's style beside the volume (and why, when chosen automatically), and how the lyrics' word times stand. */
   const describe = (song: PreparedSong) => overlay.mvInfo({
     style: player!.style!.name, why: styleOf(config, song.id) === 'auto' ? song.choice.reason : null, bpm: song.analysis.namedBpm ?? song.analysis.bpm, lyrics: aligned.get(song) ?? null,
   });
   /** Hands NetEase's play list to the list panel, read again only when it (or the playing track) changed. */
+  let queueResource: unknown, queueTrack: unknown;
   const syncQueue = (): boolean => {
-    const list = playList(client.store), at = playingIndex(client.store, list);
+    const list = playList(client.store), playing = client.store.getState()?.playing;
+    const id = playing?.curPlaying?.resourceId, track = playing?.resourceTrackId;
+    if (list === queue.list && id === queueResource && track === queueTrack) return false;
+    queueResource = id;
+    queueTrack = track;
+    const at = playingIndex(client.store, list);
     if (list === queue.list && at === queue.at) return false;
     if (list !== queue.list) { queue.list = list; queue.tracks = list.map(listTrack); }
     queue.at = at;
@@ -553,7 +572,9 @@ function start(client: Client): void {
     }
     const playing = isPlaying();
     if (resting || download || document.hidden) meter.reset();
-    else meter.tick(frameStart, drawMs, cap, device, !!ahead, preparing || !player.song ? '准备中' : playing ? '播放中' : '已暂停');
+    else meter.tick(frameStart, drawMs, cap, device, ahead && !ahead.job.cancelled
+      ? ahead.job.analysing ? 'analysing' : 'reading' : false,
+      preparing || !player.song ? '准备中' : playing ? '播放中' : '已暂停');
     overlay.progress(clock.time(), duration(), playing);
     overlay.volume(volume(client.store));
     overlay.playState(liked(client.store), playMode(client.store));
@@ -580,7 +601,7 @@ function start(client: Client): void {
    */
   async function gather(song: PlayingSong, job: Job): Promise<Gathered> {
     const [audio, lyric, wiki, chorus, cover, packReady] = await Promise.all([
-      getAudio(client, song.id, () => job.cancelled, seconds => job.progress?.('read', seconds))
+      getAudio(client, song.id, () => job.cancelled, seconds => job.progress?.('read', seconds), () => !job.urgent)
         .then(data => { job.progress?.('details', 0); return data; }),
       fetchLyric(song.id), fetchWiki(song.id), fetchChorus(song.id), loadCover(song.cover),
       Promise.race([checkPack(), new Promise<false>(resolve => setTimeout(() => resolve(false), 8000))]),
@@ -589,6 +610,7 @@ function start(client: Client): void {
     const source = timingOf(config, song.id);
     let wordsFromPack = false;
     let work: LyricLine[] | undefined;
+    job.analysing = true;
     const prepared = await prepareSong(
       { id: song.id, name: song.name, artists: song.artists, audio, lyric, wiki, chorus, cover },
       {
@@ -675,7 +697,7 @@ function start(client: Client): void {
     ahead = entry;
   }
 
-  async function prepareCurrent(): Promise<void> {
+  async function prepareCurrent(fresh = false): Promise<void> {
     // (A download is drawing the player's song: the next one is prepared once it is done.)
     if (download) return;
     const song = playingSong(client.store);
@@ -686,14 +708,24 @@ function start(client: Client): void {
     }
     // Already showing this song (reopened after closing): just take the loading note away. (Not while it is still
     // being built or warmed: the player has it from the start of the build.)
-    if (player?.song?.id === song.id && sources.get(player.song) === timingOf(config, song.id) && preparing?.id !== song.id) { overlay.status(null); resting = false; void obsPublish(player.song); return; }
+    const loadedSong = player?.song;
+    const reuse = loadedSong?.id === song.id && sources.get(loadedSong) === timingOf(config, song.id) && preparing?.id !== song.id ? loadedSong : null;
+    if (reuse && !fresh && planKey(config, reuse) === plannedWith) {
+      overlay.status(null);
+      resting = false;
+      if (obsSong?.song !== reuse) void obsPublish(reuse);
+      prefetchNext();
+      return;
+    }
     // (A job for it dropped meanwhile — the MV page closed and opened again — is still winding down: begun anew.)
     if (preparing?.id === song.id && !preparing.cancelled) return;
     if (preparing) preparing.cancelled = true;
     // The song prepared ahead is this one: it goes on at full speed. Ahead of another song, it is dropped.
-    const taken = ahead?.job.id === song.id ? ahead : null;
-    if (ahead && !taken) ahead.job.cancelled = true;
-    ahead = null;
+    const taken = !reuse && ahead?.job.id === song.id ? ahead : null;
+    if (!reuse) {
+      if (ahead && !taken) ahead.job.cancelled = true;
+      ahead = null;
+    }
     const job: Job = taken?.job ?? { id: song.id, cancelled: false, urgent: true };
     job.urgent = true;
     failedSong = undefined;
@@ -701,12 +733,14 @@ function start(client: Client): void {
     resting = false;
     pushState();
     if (player?.song && player.song.id !== song.id) overlay.closePanel();
-    overlay.setBackdrop(song.cover || null);
-    overlay.setStructure([], '#ffffff');
-    overlay.song({ name: song.name, artists: song.artists, cover: song.cover || null });
-    overlay.mvInfo(null);
+    if (!reuse) {
+      overlay.setBackdrop(song.cover || null);
+      overlay.setStructure([], '#ffffff');
+      overlay.song({ name: song.name, artists: song.artists, cover: song.cover || null });
+      overlay.mvInfo(null);
+    }
     try {
-      let prepared = ready.get(song.id);
+      let prepared = reuse ?? ready.get(song.id);
       if (prepared && sources.get(prepared) !== timingOf(config, song.id)) prepared = undefined;
       if (!prepared) {
         overlay.status(taken ? '正在准备预加载的歌曲…' : '正在读取歌曲…', { progress: 0.03 });
@@ -733,15 +767,20 @@ function start(client: Client): void {
         preparing = null;
         return prepareCurrent();
       }
-      await alignIfNeeded(prepared);
-      if (job.cancelled) return;
-      void obsPublish(prepared);
+      if (!reuse) {
+        await alignIfNeeded(prepared);
+        if (job.cancelled) return;
+        void obsPublish(prepared);
+      }
       // Only the OBS output wants it (the MV page is closed): done here.
       if (!player || !overlay.visible) { preparing = null; prefetchNext(); return; }
-      // The progress bar shows the song's structure: its sections, the choruses and drops in the cover's colour.
-      overlay.setStructure(prepared.analysis.sections.map((x): BarSection => ({ start: x.start, end: x.end, name: SECTION[x.label], loud: x.label === 'chorus' || x.label === 'drop' })), prepared.palette.css.signal);
-      overlay.status('正在准备画面…', { progress: 0.9 });
-      if (!await planInSlices(prepared, config, job)) {
+      if (!reuse) {
+        // The progress bar shows the song's structure: its sections, the choruses and drops in the cover's colour.
+        overlay.setStructure(prepared.analysis.sections.map((x): BarSection => ({ start: x.start, end: x.end, name: SECTION[x.label], loud: x.label === 'chorus' || x.label === 'drop' })), prepared.palette.css.signal);
+        overlay.status('正在准备画面…', { progress: 0.9 });
+      }
+      const key = await planInSlices(prepared, config, job, fresh);
+      if (!key) {
         if (job.cancelled) return;
         // (Another load took the player over meanwhile: this song built at once instead.)
         plan(prepared, config);
@@ -752,6 +791,7 @@ function start(client: Client): void {
         if (preparing === job && player.song === prepared) player.unload();
         return;
       }
+      if (key) plannedWith = key;
       overlay.status(null);
       describe(prepared);
       preparing = null;
@@ -829,12 +869,14 @@ function start(client: Client): void {
   }
 
   /** Opens the MV page, or starts it over for 重试 (what failed may be anything from here on). */
-  async function open(): Promise<void> {
+  async function open(fresh = false): Promise<void> {
     overlay.maximized = isMaximized(client.store);
     syncQueue();
     overlay.show();
     overlay.status('正在准备…', { progress: 0 });
     await fontsForOpening();
+    // Creating a WebGL context in the final FontFace microtask blocked input for ~0.2s.
+    if (!player) await yieldToPage();
     // (Left while the fonts were read.)
     if (!overlay.visible) return;
     rendererError = null;
@@ -852,7 +894,7 @@ function start(client: Client): void {
     if (!raf) raf = requestAnimationFrame(loop);
     // (A download in hand: the page shows how far it is.)
     if (download) { download.render(); return; }
-    await prepareCurrent();
+    await prepareCurrent(fresh);
   }
 
   function close(): void {
@@ -872,7 +914,14 @@ function start(client: Client): void {
   client.store.subscribe(() => {
     // NetEase's play state (2 = playing) changes the moment anything pauses it — its own controls, a media key, the
     // tray — well before the PlayState event: the picture stops with it.
-    const state = client.store.getState()?.playing?.playingState;
+    const playing = client.store.getState()?.playing;
+    const state = playing?.playingState;
+    if (settingsTrack?.resourceTrackId !== playing?.resourceTrackId || settingsTrack?.onlineResourceId !== playing?.onlineResourceId ||
+        settingsTrack?.resourceType !== playing?.resourceType || settingsTrack?.trackFileType !== playing?.trackFileType ||
+        settingsTrack?.resourceName !== playing?.resourceName) {
+      settingsTrack = playing;
+      syncPage();
+    }
     if (typeof state === 'number') clock.onState('', '', state === 2 ? 1 : 0);
     overlay.maximized = isMaximized(client.store);
     pushState();
@@ -926,9 +975,7 @@ function start(client: Client): void {
     replan = window.setTimeout(() => {
       const song = player?.song;
       if (download || preparing || !song || !player || planKey(config, song) === plannedWith) return;
-      plan(song, config);
-      describe(song);
-      void player.warm(nextFrame);
+      if (overlay.visible) void prepareCurrent();
     }, 350);
   }
   let hadPack = false;

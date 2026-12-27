@@ -24,13 +24,14 @@ export interface FrameSample {
   progressGap: number;
   device: string;
   cap: number;
-  ahead: boolean;
+  ahead: false | 'reading' | 'analysing';
 }
 
 /** Counts page callbacks and draws separately. Neither indicates how many images reached the display.
  * No polling or storage. Keep the last slow playback sample through a close/reopen, until the app exits. */
 export class PlaybackMeter {
   current: FrameSample | null = null;
+  lastPlayback: { sample: FrameSample; at: number } | null = null;
   incident: (FrameSample & { at: number }) | null = null;
   /** Only timing and identifiers. No lyric, song or raw exception text in the settings. */
   fault: { at: number; time: number; scene?: SceneId; type: string; count: number } | null = null;
@@ -90,7 +91,7 @@ export class PlaybackMeter {
     this.frames = this.draws = this.gap = this.cpuMs = this.gpuMs = this.gpuFrames = 0;
   }
 
-  tick(now: number, drawMs: number | null, cap: number, device: string, ahead: boolean, state: PlaybackState): void {
+  tick(now: number, drawMs: number | null, cap: number, device: string, ahead: FrameSample['ahead'], state: PlaybackState): void {
     if (this.start < 0 || this.cap !== cap || this.state !== state) {
       this.reset();
       this.cap = cap;
@@ -117,6 +118,7 @@ export class PlaybackMeter {
     const gpuMs = this.gpuFrames ? Math.round(10 * this.gpuMs / this.gpuFrames) / 10 : null;
     this.current = { state, page, drawn, cpuMs, gpuMs, gap: Math.round(this.gap * 10) / 10,
       drawGap: Math.round(this.drawGap), progressGap: Math.round(this.progressGap), device, cap, ahead };
+    if (state === '播放中' && drawn > 0) this.lastPlayback = { sample: this.current, at: Date.now() };
     // Respect intentional caps and ignore a single short-lived stall, e.g. opening a menu.
     const threshold = Math.min(60, cap || 60) * 0.75;
     const rate = state === '播放中' ? drawn : page;

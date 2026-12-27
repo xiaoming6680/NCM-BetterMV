@@ -141,7 +141,8 @@ if (params.has('mv')) {
   const caches: Record<string, string | null | undefined> = { light: 'E:/NetEaseCache/Cache', dark: 'D:/CloudMusic/Cache', bncm: undefined, narrow: null };
   const config = loadConfig();
   for (const id of ['light', 'dark', 'bncm', 'narrow']) {
-    document.getElementById(id)!.append(settingsView(config, c => console.log('config', JSON.stringify(c)), sketch, false, undefined, {}, {
+    document.getElementById(id)!.append(settingsView(config, c => console.log('config', JSON.stringify(c)), sketch, false, undefined, { reroll: log('reroll') }, {
+      currentSong: () => id === 'bncm' ? null : { id: 1, name: '示例歌曲' },
       cacheDir: () => Promise.resolve(caches[id]),
     }));
   }
