@@ -21,7 +21,7 @@ import { Ridges } from '../scenes/ridges.ts';
 import { Halftone } from '../scenes/halftone.ts';
 import { Shatter } from '../scenes/shatter.ts';
 import { Particles } from '../scenes/particles.ts';
-import { Ink } from '../scenes/ink.ts';
+import { Ink, usesBrushes } from '../scenes/ink.ts';
 import { ArmillaryScene } from '../scenes/armillary.ts';
 import { CardsScene } from '../scenes/cards.ts';
 import { DebugScene } from '../scenes/debug.ts';
@@ -196,7 +196,7 @@ export class MvPlayer {
       core: () => new CoreStage(init), rail: () => new RailStage(init),
       tunnel: () => new Tunnel(init, look), drive: () => new Drive(init), kaleido: () => new Kaleido(init, look), flip: () => new Flip(init, look),
       rings: () => new Rings(init, look), poster: () => new Poster(init, look), ridges: () => new Ridges(init, paper), halftone: () => new Halftone(init, look), particles: () => new Particles(init, look),
-      ink: () => new Ink(init, song.name), crystal: () => new ArmillaryScene(init), cards: () => new CardsScene(init), debug: () => new DebugScene(init), subdivide: () => new SubdivideScene(init, look), align: () => new AlignScene(init), scope: () => new ScopeScene(init),
+      ink: () => new Ink(init, song.name, shots.some(s => s.scene === 'ink' && usesBrushes(s.variant))), crystal: () => new ArmillaryScene(init), cards: () => new CardsScene(init), debug: () => new DebugScene(init), subdivide: () => new SubdivideScene(init, look), align: () => new AlignScene(init), scope: () => new ScopeScene(init),
       vinyl: () => new Vinyl(init, look), clouds: () => new Clouds(init, paper), city: () => new City(init, look), aurora: () => new Aurora(init, look),
       canvas: () => new CanvasScene(init, paper, init.seed), pillars: () => new Pillars(init, look, init.seed),
       ripple: () => new Ripple(init, look), channel: () => new Channel(init, look), orb: () => new Orb(init, look),

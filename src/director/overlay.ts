@@ -13,6 +13,7 @@
 import * as THREE from 'three';
 import type { HudLayout } from '../app/hud.ts';
 import type { MusicLayer } from './musicLayer.ts';
+import { clearHeight } from '../render/letterbox.ts';
 import { LineBatch } from '../render/lines.ts';
 import { textMesh, textPrimer, type Face } from '../render/text.ts';
 import type { Music } from './music.ts';
@@ -99,10 +100,10 @@ export class MgOverlay {
    */
   private scrim = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({
     transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
-    uniforms: { uAlpha: { value: 0 } },
+    uniforms: { uAlpha: { value: 0 }, uPaper: { value: new THREE.Color(0) } },
     vertexShader: /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: /* glsl */ `uniform float uAlpha; varying vec2 vUv;
-      void main() { float d = length(vUv * vec2(1.0, 1.15)); gl_FragColor = vec4(0.0, 0.0, 0.0, uAlpha * (1.0 - smoothstep(0.4, 1.0, d))); }`,
+    fragmentShader: /* glsl */ `uniform float uAlpha; uniform vec3 uPaper; varying vec2 vUv;
+      void main() { float d = length(vUv * vec2(1.0, 1.15)); gl_FragColor = vec4(uPaper, uAlpha * (1.0 - smoothstep(0.4, 1.0, d))); }`,
   }));
 
   /** The badge shows with the HUD (the player hides both while the playback controls are up). */
@@ -284,7 +285,7 @@ export class MgOverlay {
 
     // Title card for each new section after the first.
     this.titleCard(t, shot, beat, busy ? 1 - fx.fade : 0, seg);
-    this.creditsCard(t, seg);
+    this.creditsCard(t, shot.scene === 'ink', fx.letterbox, seg);
     // Distances in HUD units. Only the badge uses the video scale, not the other line work.
     const badge = this.badge;
     if (busy && badge && this.showBadge && shot.scene !== 'crystal' && (shot.scene !== 'cards' || this.hud.openingBadge) && vis > 0.01) {
@@ -298,14 +299,15 @@ export class MgOverlay {
     L.commit(this.resolution, this.pixelRatio);
   }
 
-  private creditsCard(t: number, seg: (ax: number, ay: number, bx: number, by: number, w: number, c: THREE.Color, k: number) => void): void {
+  private creditsCard(t: number, onInk: boolean, letterbox: number, seg: (ax: number, ay: number, bx: number, by: number, w: number, c: THREE.Color, k: number) => void): void {
     const o = this.credits;
     if (!o) return;
     const w = o.windows.find(([a, b]) => t >= a && t < b);
     const show = !!w, [from, to] = w ?? [0, 0];
     const pick = this.light ? 1 : 0;
     for (const pair of [o.title, o.artist]) if (pair) pair.forEach((m, i) => { m.visible = show && i === pick; });
-    this.scrim.visible = show && !this.light;
+    this.scrim.visible = show && (!this.light || onInk);
+    if (this.scrim.visible) this.scrim.material.uniforms.uPaper.value.set(this.light ? this.palette.paper : 0);
     if (!show) return;
     const title = o.title[pick], artist = o.artist?.[pick];
     const x0 = -this.aspect + 0.14, y = -0.5;
@@ -314,15 +316,17 @@ export class MgOverlay {
     const out = 1 - clamp01((t - (to - 0.7)) / 0.7);
     const ink = this.light ? this.palette.ink : this.palette.paper;
     // The rule sweeps out first; the name rises onto it; the artists follow under it.
-    const maxW = this.aspect * 1.3;
+    const maxW = this.aspect * (onInk ? .92 : 1.3);
     const titleW = Math.min(maxW, title.userData.width as number);
     title.scale.setScalar(titleW / (title.userData.width as number));
     seg(x0, y, x0 + (titleW + 0.06) * into(0) * (1 - depart), y, 1.4, this.palette.signal, 0.9 * out);
     title.position.set(x0, y + 0.085 - (1 - into(.15)) * .113 + .075 * depart, 0);
     title.material.color.copy(ink);
     title.material.opacity = clamp01(into(.15)) * out;
-    this.scrim.scale.set(Math.max(1.8, titleW + 1.1), 1.15, 1);
-    this.scrim.position.set(-this.aspect + this.scrim.scale.x / 2, -1 + 1.15 / 2, -1);
+    // The pale wash sits over the painting, never over the HUD in the bottom bar.
+    const bottom = onInk ? -clearHeight(letterbox) : -1;
+    this.scrim.scale.set(Math.max(1.8, titleW + 1.1), .15 - bottom, 1);
+    this.scrim.position.set(-this.aspect + this.scrim.scale.x / 2, bottom + this.scrim.scale.y / 2, -1);
     (this.scrim.material as THREE.ShaderMaterial).uniforms.uAlpha.value = 0.96 * clamp01(into(0)) * out;
     if (artist) {
       artist.scale.setScalar(Math.min(1, maxW / (artist.userData.width as number)));

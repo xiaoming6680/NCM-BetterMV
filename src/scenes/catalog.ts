@@ -28,7 +28,7 @@ export const SCENE_GROUPS: Array<{ name: string; scenes: SceneInfo[] }> = [
       { id: 'relief', name: '浮雕', note: '封面转为起伏的柱阵，镜头贴近掠过，前方是即将到来的声音' },
       { id: 'diorama', name: '纸雕', note: '封面分成多层纸景，侧光照亮切边，镜头移动时前后层错开' },
       { id: 'bokeh', name: '光斑', note: '封面散成远近不同的彩色光斑，鼓点让焦点收紧，副歌时逐渐看清画面' },
-      { id: 'ink', name: '水墨', note: '封面呈现为宣纸水墨，镜头如展开卷轴般平移，歌词竖排（国风）' },
+      { id: 'ink', name: '水墨', note: '山水长卷、雨落江面、月下竹影与泼墨封面等七种构图轮换，歌词竖排（国风）' },
       { id: 'papercut', name: '窗花', note: '封面剪成镂空花瓣，沿折痕转动，重音时向外舒展' },
       { id: 'vinyl', name: '唱片', note: '封面随唱片旋转，唱针走到当前进度，重音在沟槽上留下一道金光' },
       { id: 'clouds', name: '云海', note: '越过云海，看封面化作落日。水墨版的器乐段里会有飞鸟掠过山间' },

@@ -433,6 +433,7 @@ export class LyricRig {
         box.union(one.copy(g.mesh.geometry.boundingBox!).applyMatrix4(g.mesh.matrix));
       }
       if (!box.isEmpty()) {
+        b.root.userData.lyricBounds = box.getSize(new THREE.Vector3());
         const c = box.getCenter(new THREE.Vector3());
         for (const g of [...b.words, ...b.trans]) if (g) { g.x -= c.x; g.y -= c.y; }
         b.scrim?.position.set(b.scrim.position.x - c.x, b.scrim.position.y - c.y, b.scrim.position.z);

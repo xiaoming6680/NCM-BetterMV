@@ -1156,7 +1156,7 @@ const STYLE_NOTE: Record<Config['style'], string> = {
   pulse: '踩拍硬切，drop 处进入推进隧道。适合电子、舞曲、摇滚。',
   ballad: '长镜头、柔光，转场柔和。适合慢歌、民谣、轻音乐。',
   word: '以歌词为画面主体。适合说唱。',
-  ink: '宣纸水墨，歌词竖排。适合国风、古风。',
+  ink: '山水长卷、江雨、竹影与泼墨，歌词竖排。适合国风、古风。',
 };
 
 /** Which styles use each plate (any section, any cover, with or without lyrics); every style opens on the cards. */

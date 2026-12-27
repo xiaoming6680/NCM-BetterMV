@@ -18,7 +18,7 @@ import { MgOverlay } from './overlay.ts';
 import { Armillary, type ArmillarySpec } from '../sigil/armillary.ts';
 import { SECTION_LABELS, type LyricLine, type Section } from '../types.ts';
 import { norm } from './lyrics.ts';
-import { STYLES, type Plate, type SongTraits, type Style } from '../style/style.ts';
+import { INK_VIEWS, STYLES, type Plate, type SongTraits, type Style } from '../style/style.ts';
 import { lastIndex } from './music.ts';
 import { Accents } from '../scenes/hits.ts';
 import { findPushes, findStops, plateTime, stopAt, type Push, type Stop } from './moments.ts';
@@ -195,7 +195,26 @@ export function planShots(music: Music, style: Style, songSeed: number, song: So
   const plan = off.has('cards') ? shots : placeOpening(shots, music, songSeed);
   if (hints) placeMotifs(plan, hints);
   if (hints && style.id === 'pulse') stageReveal(plan, music, off, hints);
+  if (used.has('ink')) rotateInk(plan); // also when another style borrows the only enabled scene
   return plan;
+}
+
+const paintings = [...new Set(Object.values(INK_VIEWS).flat())];
+
+/** Count only the ink shots left after the opening, finale and motif swaps. Keep the
+ * original seeded pick whenever possible; substitutions never advance the edit's RNG. */
+function rotateInk(shots: Shot[]): void {
+  let remaining = paintings, last = '';
+  for (const shot of shots) {
+    if (shot.scene !== 'ink') continue;
+    if (!remaining.length) remaining = paintings;
+    const fresh = remaining.filter(v => v !== last);
+    const preferred = fresh.filter(v => INK_VIEWS[shot.section.label].includes(v));
+    const choices = preferred.length ? preferred : fresh;
+    if (!choices.includes(shot.variant)) shot.variant = choices[Math.floor(rng(shot.seed)() * choices.length)];
+    last = shot.variant;
+    remaining = remaining.filter(v => v !== last);
+  }
 }
 
 /**

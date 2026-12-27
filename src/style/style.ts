@@ -189,8 +189,8 @@ function wordPool(s: Section): Plate[] {
 }
 
 /**
- * 墨 (国风 / 古风): the cover painted in ink on rice paper, the words in vertical columns, the view travelling
- * along it like a scroll; around it the plates that have a version of their own on paper — ranges of ink mountains
+ * 墨 (国风 / 古风): landscape paintings and the cover on rice paper, the words in vertical columns;
+ * around them the plates that have a version of their own on paper — ranges of ink mountains
  * (ridges), a sea of clouds with a red sun and far peaks (clouds), the song writing its cover with a brush (canvas),
  * a window flower cut from red paper (papercut) — and soft light. Long shots, soft dissolves, ink seeping in at
  * the cuts.
@@ -212,16 +212,31 @@ export const INK: Style = {
   finish: { contrast: 1.08, halation: 0, lens: 0.8, sharpen: 0.4, tone: 0.8, grain: 1.6, shutter: 1 / 40 },
 };
 
+// First choices for a section. Once used they give way to the other paintings until
+// every view has had a turn, even if the user left only watercolour enabled.
+export const INK_VIEWS: Record<Section['label'], string[]> = {
+  intro: ['panorama'],
+  verse: ['rain', 'bamboo'],
+  pre: ['scroll', 'mist'],
+  build: ['scroll', 'bloom'],
+  chorus: ['splash'],
+  drop: ['splash', 'panorama'],
+  bridge: ['bamboo', 'mist'],
+  break: ['rain', 'panorama'],
+  outro: ['mist', 'scroll', 'bamboo'],
+};
+
 function inkPool(s: Section, song: SongTraits): Plate[] {
+  const ink = P('ink', ...INK_VIEWS[s.label]);
   switch (s.label) {
-    case 'intro': return [P('ink', 'bloom'), P('clouds', 'over'), P('ridges', 'front', 'drift'), P('bokeh', 'haze')];
-    case 'outro': return [P('ink', 'mist', 'scroll'), P('ridges', 'drift', 'front'), P('clouds', 'over')];
+    case 'intro': return [ink, P('clouds', 'over'), P('ridges', 'front', 'drift'), P('bokeh', 'haze')];
+    case 'outro': return [ink, P('ridges', 'drift', 'front'), P('clouds', 'over')];
     // Choruses take turns opening on the ink spreading and on climbing out of the clouds into the light.
     // (No particles: they are drawn on black, which tore the paper open in the middle of a song.)
-    case 'chorus': case 'drop': return [P('ink', 'bloom', 'scroll'), P('clouds', 'rise', 'over', 'skim'), P('papercut', 'bloom', 'turn'), P('canvas', 'high', 'chase', 'side'), P('bokeh', 'focus', 'orbit')];
-    case 'bridge': case 'break': return [P('clouds', 'skim', 'over'), P('ink', 'mist'), P('ridges', 'drift', 'low'), P('papercut', 'turn'), P('bokeh', 'rise')];
+    case 'chorus': case 'drop': return [ink, P('clouds', 'rise', 'over', 'skim'), P('papercut', 'bloom', 'turn'), P('canvas', 'high', 'chase', 'side'), P('bokeh', 'focus', 'orbit')];
+    case 'bridge': case 'break': return [P('clouds', 'skim', 'over'), ink, P('ridges', 'drift', 'low'), P('papercut', 'turn'), P('bokeh', 'rise')];
     default: return [
-      P('ink', 'scroll', 'mist'), P('ridges', 'front', 'drift', 'low'), P('canvas', 'chase', 'side', 'high'), P('papercut', 'turn'),
+      ink, P('ridges', 'front', 'drift', 'low'), P('canvas', 'chase', 'side', 'high'), P('papercut', 'turn'),
       song.graphic ? P('diorama', 'drift', 'truck') : P('bokeh', 'rise', 'focus'),
     ];
   }

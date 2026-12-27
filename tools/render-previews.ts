@@ -34,7 +34,7 @@ const PLAN: Record<SceneId, { style: string; variants: string; in: SectionLabel;
   relief: { style: 'pulse', variants: 'crane', in: 'verse', at: 0.75 },
   diorama: { style: 'ballad', variants: 'drift', in: 'verse', at: 0.55 },
   bokeh: { style: 'ballad', variants: 'focus', in: 'chorus', at: 0.15 },
-  ink: { style: 'ink', variants: 'scroll', in: 'verse', at: 0.35 },
+  ink: { style: 'ink', variants: 'bamboo', in: 'verse', at: 0.7 },
   poster: { style: 'pulse', variants: 'stack', in: 'chorus', at: 0.15 },
   cards: { style: 'pulse', variants: 'stack', in: 'intro', at: 0.35 },
   crystal: { style: 'pulse', variants: 'orbit', in: 'build', at: 0.55 },

@@ -48,7 +48,7 @@ try {
   await page.setContent('<div id="stage"></div>');
   await page.addScriptTag({ content: b[0].output[0].code });
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
-  const { frames, badges } = await page.evaluate(() => {
+  const { frames, badges, paintings } = await page.evaluate(() => {
     const { MvPlayer, STYLES, CanvasTexture, paletteFromImage, localTempo, spreadWords } = window.fixture;
     const box = document.querySelector('#stage');
     box.style.cssText = 'width:1280px;height:800px';
@@ -156,11 +156,67 @@ try {
           upper: lit(78, 17, 40, 21), lower: lit(78, 38, 40, 21), label: lit(155, 28, 70, 24) });
       }
     }
-    return { frames, badges };
+    // Read the actual composited ink: compare the same frame with and without
+    // the inscription. Neither its translation nor the seal may enter the bars.
+    const paintings = [];
+    p.hud.visible = false;
+    const longLine = '大风掠过群山奔向远方的小船逐渐从视线中消失';
+    const poem = { ...song, lines: [{ start: 1, end: 8, text: longLine, words: spreadWords(longLine, 1, 7),
+      translation: 'A small boat fades out of sight', timedWords: false }] };
+    p.load(poem, STYLES.ink, new Set(), undefined, 'none', 0, 7, () => [
+      { scene: 'ink', variant: 'panorama', seed: 7, section: intro, sectionIndex: 0, start: 0, end: 12 },
+      { scene: 'ink', variant: 'rain', seed: 8, section: verse, sectionIndex: 1, start: 12, end: 32 },
+    ]);
+    for (const [w, h] of [[540, 960], [960, 540], [720, 720]]) {
+      p.engine.fixedSize = { width: w, height: h };
+      p.resize();
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      const g = cv.getContext('2d', { willReadFrequently: true });
+      // The title wash is in the overlay, drawn after the black bars.
+      p.shots[0].variant = 'panorama';
+      p.frame(1.5, 1 / 60);
+      g.drawImage(p.engine.renderer.domElement, 0, 0);
+      if (g.getImageData(w * .05, h * .92, 1, 1).data[0] > 70) throw Error('wash over lower bar');
+      for (const variant of ['panorama', 'rain', 'bamboo', 'splash', 'scroll', 'bloom', 'mist']) {
+        p.shots[0].variant = variant;
+        const { scene, fx } = p.director.frame(6.9, 1 / 60, p.engine.aspect);
+        const read = visible => {
+          scene.layer.token.visible = visible;
+          p.engine.render(scene.scene, scene.camera, fx, 6.9, null, null);
+          g.drawImage(p.engine.renderer.domElement, 0, 0);
+          return g.getImageData(0, 0, w, h).data;
+        };
+        const blank = read(false), pixels = read(true);
+        let first = h, last = 0, top = h, bottom = 0, red = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          const y = Math.floor(i / 4 / w);
+          if (blank[i] - pixels[i] > 45) {
+            first = Math.min(first, y);
+            last = Math.max(last, y);
+          }
+          if (y > .7 * h && y < .86 * h && i / 4 % w > w - .15 * h && pixels[i] > 125 && pixels[i] - pixels[i + 1] > 54) {
+            red++;
+            top = Math.min(top, y);
+            bottom = Math.max(bottom, y);
+          }
+        }
+        paintings.push({ w, h, variant, first, last, top, bottom, red, bars: fx.letterbox });
+      }
+    }
+    return { frames, badges, paintings };
   });
 
   console.table(frames);
   console.table(badges);
+  console.table(paintings);
+  for (const a of paintings) {
+    assert.equal(a.bars, 1);
+    assert.ok(a.red > .002 * a.h ** 2 && a.bottom < .83 * a.h, 'seal missing or clipped in ' + a.variant);
+    assert.ok(a.first > .128 * a.h && a.first < a.last && a.last < a.top,
+      'inscription must fit between the top bar and the seal in ' + a.variant);
+  }
   for (const b of badges) {
     const shown = b.w < b.h || b.scene !== 'cards';
     assert.equal(b.visible, shown, 'portrait export must include the armillary on the opening cards');
