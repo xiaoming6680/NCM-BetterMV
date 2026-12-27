@@ -1,13 +1,14 @@
 {
   "name": "ncm-better-mv",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "eval": "bun tools/eval-analysis.ts",
-    "test:rhythm": "node --experimental-transform-types --test tools/rhythm.test.ts tools/beat-tracking.test.ts",
-    "test:performance": "node --experimental-transform-types --test tools/performance.test.ts tools/clock.test.ts",
+    "test:rhythm": "node --experimental-transform-types --test tools/rhythm.test.ts tools/beat-tracking.test.ts tools/ink.test.ts",
+    "test:performance": "node --experimental-transform-types --test tools/performance.test.ts tools/clock.test.ts tools/samples.test.ts",
+    "test:ui": "node tools/letterbox.mjs && node tools/font-picker.mjs && node tools/settings-parity.mjs && node tools/overlay-exit.mjs",
     "test:lyrics": "node --experimental-transform-types --test tools/lyrics.test.ts",
     "plugin": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-plugin.ps1",
     "pack": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pack-plugin.ps1"
