@@ -2,6 +2,7 @@
 // live side by side and joined by a transition — then the motion-graphics overlay on top. Plus the echo pass (light
 // trails from feedback of the previous frame).
 import * as THREE from 'three';
+import { BAR_HEIGHT } from './letterbox.ts';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { Lens, type LensFrame, type PlateLens } from './lens.ts';
 
@@ -377,7 +378,7 @@ export class ShotPass extends Pass {
     const auto = renderer.autoClear;
     if (this.letterbox > 0.001) {
       // 2.39:1 inside 16:9 (the same bar height on other screens): each bar 12.8% of the height.
-      this.bars.uniforms.uH.value = 0.128 * this.letterbox;
+      this.bars.uniforms.uH.value = BAR_HEIGHT * this.letterbox;
       renderer.autoClear = false;
       renderer.setRenderTarget(target);
       this.quad.material = this.bars;

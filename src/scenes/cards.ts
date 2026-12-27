@@ -11,6 +11,7 @@
 //   to the end   it holds, still drifting in, and the cut pushes on through into the first plate
 // All of it is the analysis itself; nothing flickers or slams. Laid out inside the intro's 2.39:1 letterbox.
 import * as THREE from 'three';
+import { clearHeight } from '../render/letterbox.ts';
 import type { FrameCtx, MvScene, SceneInit } from './types.ts';
 import { clamp01, lerp, smooth, surge } from './types.ts';
 import { textMesh, hasCjk, type Face } from '../render/text.ts';
@@ -201,7 +202,8 @@ export class CardsScene implements MvScene {
     // A tall frame stacks the title and the ring, giving both the full width.
     const stacked = this.aspect < 1.06;
     cam.projectionMatrix.elements[8] = stacked ? 0 : -SHIFT;
-    cam.projectionMatrix.elements[9] = stacked ? .43 : 0;
+    const shiftY = stacked ? .43 : 0;
+    cam.projectionMatrix.elements[9] = shiftY;
     cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
     // Front-on is where the camera is: the near side of the ring reads brighter than the far side.
     const fx0 = Math.sin(az), fz0 = Math.cos(az);
@@ -314,7 +316,9 @@ export class CardsScene implements MvScene {
     y += lh - 0.12;
     if (this.sub) { rows.push([fit(this.sub), y, tFrom + 0.14, 0.6]); y -= 0.085; }
     rows.push([fit(this.artists), y, tFrom + 0.22, 0.62]);
-    const figY = y - 0.27, mid = (0 + 0.075 - (figY - 0.13)) / 2, dy = stacked ? 1.16 : mid - .075 + .02;
+    const figY = y - 0.27, mid = (0 + 0.075 - (figY - 0.13)) / 2;
+    // The stacked title is attached to the shifted lens. Reserve half its em and a gap below the top bar.
+    const dy = stacked ? Math.min(1.16, shiftY + clearHeight(ctx.fx.letterbox) - .12) : mid - .075 + .02;
     for (const [m, yy, from, k] of rows) show(m, x0, yy + dy, from, paper, k);
     // The figures, in a row under it, each its value large and light over a small label (all smaller if the row
     // would run into the ring).

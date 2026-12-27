@@ -627,6 +627,13 @@ export class Director {
     const { transitions: tr, fx: base } = this.style;
     const fx = Object.assign(defaultFx(), base);
     fx.cut = shot.start;
+    for (const [a, b] of this.boxes) {
+      if (t < a || t >= b) continue;
+      // The bars slide in over a bar and out over a bar (not at the very start or end of the song).
+      const ramp = Math.min(this.music.barDuration(t), (b - a) / 4);
+      const din = a <= 0.1 ? 1 : smooth((t - a) / ramp), dout = b >= this.music.a.duration - 0.1 ? 1 : smooth((b - t) / ramp);
+      fx.letterbox = Math.min(din, dout);
+    }
     const since = t - shot.start;
     const beat = this.music.visual.beatDuration(t);
     const next = this.music.a.sections[shot.sectionIndex + 1];
@@ -681,12 +688,12 @@ export class Director {
     if (cut.kind && prev && since < cut.post) {
       const from = this.scenes[prev.scene]!;
       const before = timed(prev);
-      from.update({ ...ctx, t, shot: before, shotT: t - before.start, fx: defaultFx() });
+      from.update({ ...ctx, t, shot: before, shotT: t - before.start, fx: { ...defaultFx(), letterbox: fx.letterbox } });
       transition = { from, hide: 'from', ...join(cut, shot) };
     } else if (nextCut && nextCut.kind && following && following.start - t < nextCut.pre) {
       drawn = this.scenes[following.scene]!;
       const after = timed(following);
-      drawn.update({ ...ctx, t: following.start, shot: after, shotT: following.start - after.start, fx: defaultFx() });
+      drawn.update({ ...ctx, t: following.start, shot: after, shotT: following.start - after.start, fx: { ...defaultFx(), letterbox: fx.letterbox } });
       transition = { from: scene, hide: 'to', ...join(nextCut, following) };
     }
 
@@ -701,13 +708,6 @@ export class Director {
     // The song's end: the whole picture, words and credits too, fades to ink as the sound ends.
     const [fadeFrom, fadeTo] = this.endFade;
     if (t > fadeFrom) fx.fade = Math.max(fx.fade, smooth((t - fadeFrom) / (fadeTo - fadeFrom)));
-    for (const [a, b] of this.boxes) {
-      if (t < a || t >= b) continue;
-      // The bars slide in over a bar and out over a bar (not at the very start or end of the song).
-      const ramp = Math.min(this.music.barDuration(t), (b - a) / 4);
-      const din = a <= 0.1 ? 1 : smooth((t - a) / ramp), dout = b >= this.music.a.duration - 0.1 ? 1 : smooth((b - t) / ramp);
-      fx.letterbox = Math.min(din, dout);
-    }
     // A plate on paper: trails and the duotone would grey its darks, and the overlay's glowing lines would vanish.
     const bg = scene.scene.background;
     const light = bg instanceof THREE.Color && bg.r * 0.2126 + bg.g * 0.7152 + bg.b * 0.0722 > 0.45;

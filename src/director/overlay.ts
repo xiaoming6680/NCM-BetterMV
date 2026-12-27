@@ -11,6 +11,7 @@
 //    the HUD's notation: rings and marks), except while the armillary has the whole frame.
 // Drawn additive in an orthographic frame (height 2), faded out with the picture.
 import * as THREE from 'three';
+import type { HudLayout } from '../app/hud.ts';
 import type { MusicLayer } from './musicLayer.ts';
 import { LineBatch } from '../render/lines.ts';
 import { textMesh, textPrimer, type Face } from '../render/text.ts';
@@ -74,6 +75,7 @@ export class MgOverlay {
   private lines = new LineBatch(4000);
   private resolution = new THREE.Vector2(1920, 1080);
   private pixelRatio = 1;
+  private hud: HudLayout = { scale: 1, openingBadge: false };
   private aspect = 16 / 9;
   private snares: Float64Array;
   /** The drum shapes' hits; `sparse`: the sections whose kick triangles go on the downbeats instead. */
@@ -175,7 +177,8 @@ export class MgOverlay {
     this.camera.updateProjectionMatrix();
   }
 
-  setViewport(width: number, height: number, pixelRatio: number): void {
+  setViewport(width: number, height: number, pixelRatio: number, hud: HudLayout): void {
+    this.hud = hud;
     this.resolution.set(width, height);
     this.pixelRatio = pixelRatio;
   }
@@ -282,14 +285,14 @@ export class MgOverlay {
     // Title card for each new section after the first.
     this.titleCard(t, shot, beat, busy ? 1 - fx.fade : 0, seg);
     this.creditsCard(t, seg);
-    // The armillary badge, 16 px across in radius, its centre 58 px from the right edge and 38 px from the top.
+    // Distances in HUD units. Only the badge uses the video scale, not the other line work.
     const badge = this.badge;
-    if (busy && badge && this.showBadge && shot.scene !== 'crystal' && shot.scene !== 'cards' && vis > 0.01) {
-      const px = 2 / Math.max(1, this.resolution.y / this.pixelRatio);
+    if (busy && badge && this.showBadge && shot.scene !== 'crystal' && (shot.scene !== 'cards' || this.hud.openingBadge) && vis > 0.01) {
+      const px = 2 * this.hud.scale / Math.max(1, this.resolution.y);
       badge.group.position.set(this.aspect - 58 * px, 1 - 38 * px, 0);
       badge.group.scale.setScalar(16 * px);
       badge.set({ turn: t * 0.5, beat: m.at(t).pos, bar: 0, whirl: 0, open: 1, align: 0, recede: 0, merge: 0, pulse: m.pulse('kick', t, 0.1), alpha: vis * 0.85 });
-      badge.lines(L, 1, 1, this.badgeEye.set(badge.group.position.x, badge.group.position.y, 5), true);
+      badge.lines(L, this.hud.scale / this.pixelRatio, 1, this.badgeEye.set(badge.group.position.x, badge.group.position.y, 5), true);
     } else badge?.set({ alpha: 0 });
     this.musicLayer?.draw(t, shot, this.aspect, busy ? 1 - fx.fade : 0, L, this.resolution.y / this.pixelRatio);
     L.commit(this.resolution, this.pixelRatio);

@@ -278,7 +278,11 @@ export class MvPlayer {
     (this.scenes.dots as DotMatrix | undefined)?.setViewport(canvas.width, canvas.height);
     for (const s of Object.values(this.scenes)) if (s instanceof FractalPlate) s.setViewport(canvas.width, canvas.height, pr);
     this.director?.overlay.resize(this.engine.aspect);
-    this.director?.overlay.setViewport(canvas.width, canvas.height, pr);
+    this.hud.layout = {
+      scale: this.engine.fixedSize ? canvas.height / 720 : pr,
+      openingBadge: !!this.engine.fixedSize && canvas.width < canvas.height,
+    };
+    this.director?.overlay.setViewport(canvas.width, canvas.height, pr, this.hud.layout);
   }
 
   /** Renders song time t; returns the shot on screen, or null when nothing is loaded. */

@@ -18,6 +18,7 @@
 // (type on a Riso is solid, never screened).
 // Methods after the base engine's post.ts / ascii.ts (riso ink fit, bayer dither, CRT surface, measured glyph ramp).
 import * as THREE from 'three';
+import { BAR_HEIGHT } from './letterbox.ts';
 import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import type { Palette } from './palette.ts';
 import { hasCjk } from './text.ts';
@@ -443,7 +444,7 @@ export class LookPass extends Pass {
     u.uCrt.value = fx.crt;
     u.uVhs.value = fx.vhs;
     u.uEtch.value = fx.etch;
-    u.uBox.value = 0.128 * fx.letterbox;
+    u.uBox.value = BAR_HEIGHT * fx.letterbox;
     u.uTime.value = t;
     u.uSplit.value = lyr ? 1 : 0;
     u.tLyr.value = lyr;

@@ -6,6 +6,7 @@
 // Cameras: tilted over the field, circling (tilt), from above, the cover square in the middle as on a wallpaper
 // (face), low across the field towards the cover (low). The words run round the ring.
 import * as THREE from 'three';
+import { clearHeight } from '../render/letterbox.ts';
 import type { FrameCtx, MvScene, SceneInit, Shot } from './types.ts';
 import { clamp01, fitFov, rng, surge } from './types.ts';
 import { Accents } from './hits.ts';
@@ -292,6 +293,9 @@ export class Ripple implements MvScene {
     this.band.group.visible = low;
     if (low) this.band.update(ctx.lyrics, t, sec.energy, () => this.az, this.camera);
     else {
+      // The face camera nearly fills the height. A tall frame already has spare room from fitFov.
+      const fit = shot.variant === 'face' ? Math.min(1, clearHeight(ctx.fx.letterbox) / Math.min(1, ctx.aspect)) : 1;
+      this.orbit.group.scale.setScalar(fit);
       this.orbit.group.quaternion.setFromEuler(new THREE.Euler(-Math.PI / 2, this.az, 0, 'YXZ'));
       this.orbit.update(ctx.lyrics, t, sec.energy);
     }

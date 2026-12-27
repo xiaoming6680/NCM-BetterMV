@@ -58,7 +58,7 @@
 ### 流程
 
 1. `openExport` 打开面板，选定后 `startDownload`：`getAudio` 读整首歌，`exportNative` 里用 `OfflineAudioContext(2, 1, 44100).decodeAudioData` 解码。
-2. 引擎改为所选尺寸、像素比 1（`Engine.fixedSize`）。
+2. 引擎改为所选尺寸、像素比 1（`Engine.fixedSize`）。右上角的小浑天仪、读数和角框统一按输出高度除以 720 缩放。竖屏导出时片头保留小浑天仪和读数，横屏和方形沿用原有的片头布局。
 3. 启动编码程序，`begin` → `audio`（范围内的 16 位 PCM）→ 一批一批送帧 → `finish`。
 4. 每帧：`player.frame(t, 1/60)` → HUD（HTML，要另画一份）画到一张透明 2D 画布 → 显卡里把画布内容和 HUD 打包成 NV12，放在批的第 k 块。一批 6 帧（尺寸太大时更少：批高不能超过 `MAX_TEXTURE_SIZE`）。从歌曲中间开始的片段，先画并丢弃前 1 秒，让拖尾和缓动就位。
 5. 一批画完，`start` 让显卡把它拷进像素缓冲，再取走上一批（`finish`），作为一个请求发给编码程序。
