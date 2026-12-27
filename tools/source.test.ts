@@ -140,6 +140,26 @@ test('a cache completed on the next poll wins and aborts a stalled stream', asyn
   assert.equal(signals[0].aborted, true);
 });
 
+for (const state of ['index advances', 'becomes current', 'stale index'] as const) {
+  test('prefetch avoids rereading a known partial file until ' + state, async t => {
+    const tick = clock(t);
+    const file = entry(audio, index(audio.length, 511), audio.slice(0, 512));
+    const reads = t.mock.method(cache(t, file), 'readFile');
+    stalledStream(t);
+    let background = true;
+    const result = getAudio(client, id, () => false, undefined, () => background);
+    await tick();
+    await tick(3000);
+    assert.equal(reads.mock.callCount(), 1);
+    file.blob = entry(audio).blob;
+    if (state === 'index advances') file.idx = index(audio.length);
+    if (state === 'becomes current') background = false;
+    await tick(state === 'stale index' ? 9000 : 3000);
+    assert.deepEqual(await result, audio.buffer);
+    assert.equal(reads.mock.callCount(), 2);
+  });
+}
+
 test('two stalled sources fail after 30 seconds and abort the request', async t => {
   const tick = clock(t);
   t.mock.method(cache(t), 'readDir', stalled);

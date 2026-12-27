@@ -20,7 +20,7 @@ import type { FrameCtx, MvScene, SceneInit, Shot } from './types.ts';
 import { rng, smooth, clamp01, lerp, freeGraph, finish } from './types.ts';
 import { LyricBlocks, Stands, boxedBy, voiceFor } from './lyricBlock.ts';
 import { INK_BLACK, ricePaper } from './ink.ts';
-import type { Music } from '../director/music.ts';
+import { lastIndex, type Music } from '../director/music.ts';
 import type { LyricLine, SectionLabel } from '../types.ts';
 
 /** Canvas side, world units (the cover, square). */
@@ -631,7 +631,9 @@ export class CanvasScene implements MvScene {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.3, 4000);
   private plan: Plan;
-  private stamps: Stamp[];
+  private stampTimes: Float32Array;
+  private nextStamp = -Infinity;
+  private inFrame = false;
   private targets: THREE.WebGLRenderTarget[];
   private passes: THREE.Scene[];
   get offscreen(): THREE.Object3D[] { return this.passes; }
@@ -670,7 +672,8 @@ export class CanvasScene implements MvScene {
     const paper = ricePaper(palette);
     this.scene.background = this.ink ? paper.clone() : palette.ink.clone().multiplyScalar(0.3);
     this.plan = planned.plan;
-    this.stamps = stampsOf(this.plan, music, planned.lifts, seed, this.soft);
+    const stamps = stampsOf(this.plan, music, planned.lifts, seed, this.soft);
+    this.stampTimes = Float32Array.from(stamps, s => s.t);
     this.duration = music.duration;
     this.boxed = boxedBy(music);
 
@@ -680,8 +683,8 @@ export class CanvasScene implements MvScene {
     const quad = new THREE.InstancedBufferGeometry();
     quad.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
     quad.setIndex([0, 1, 2, 0, 2, 3]);
-    const A = new Float32Array(this.stamps.length * 4), B = new Float32Array(this.stamps.length * 4), C = new Float32Array(this.stamps.length * 2);
-    this.stamps.forEach((s, i) => {
+    const A = new Float32Array(stamps.length * 4), B = new Float32Array(stamps.length * 4), C = new Float32Array(stamps.length * 2);
+    stamps.forEach((s, i) => {
       A.set([s.x, s.z, s.dx, s.dz], i * 4);
       B.set([s.t, s.len, s.wid, s.th], i * 4);
       C.set([s.kind, s.seed], i * 2);
@@ -689,7 +692,7 @@ export class CanvasScene implements MvScene {
     quad.setAttribute('aA', new THREE.InstancedBufferAttribute(A, 4));
     quad.setAttribute('aB', new THREE.InstancedBufferAttribute(B, 4));
     quad.setAttribute('aC', new THREE.InstancedBufferAttribute(C, 2));
-    quad.instanceCount = this.stamps.length;
+    quad.instanceCount = stamps.length;
     this.stampU.uCover.value = init.cover;
     this.stampU.uBlur.value = this.ink ? 2.2 : 0;
     this.stampU.uBristle.value = this.ink ? 0.4 : 0.1;
@@ -774,13 +777,19 @@ export class CanvasScene implements MvScene {
 
   keepUp(t: number, renderer: THREE.WebGLRenderer): void {
     this.t = t;
-    this.paint(renderer);
+    // Off screen, submit the same ordered stamps in short batches. update() runs for both
+    // sides of a transition, and onBeforeRender also flushes the window for manual renders.
+    if (this.inFrame || t < this.drawn || t - this.drawn >= 0.25) this.paint(renderer);
+    this.inFrame = false;
   }
 
   /** Brings the paint maps up to this.t: the stamps since the last frame, or all of them again after a seek back. */
   private paint(renderer: THREE.WebGLRenderer): void {
-    const t = this.t;
+    // Match the float precision of aB.x and uWindow. A forward step with no new ink
+    // needs neither render target. On a seek back both maps are always rebuilt.
+    const t = Math.fround(this.t);
     if (t === this.drawn) return;
+    if (t > this.drawn && t < this.nextStamp) { this.drawn = t; return; }
     const prev = renderer.getRenderTarget(), auto = renderer.autoClear;
     const color = renderer.getClearColor(new THREE.Color()), alpha = renderer.getClearAlpha();
     renderer.autoClear = false;
@@ -795,6 +804,7 @@ export class CanvasScene implements MvScene {
     renderer.setRenderTarget(prev);
     renderer.autoClear = auto;
     this.drawn = t;
+    this.nextStamp = this.stampTimes[lastIndex(this.stampTimes, t) + 1] ?? Infinity;
   }
 
   private probe = { x: 0, z: 0, dx: 0, dz: 0, up: 0, w: 0 };
@@ -891,6 +901,7 @@ export class CanvasScene implements MvScene {
 
   update(ctx: FrameCtx): void {
     const { t, music, shot } = ctx;
+    this.inFrame = true;
     // (The paint follows the song's time through keepUp, not this: a shot held on its first frame under a
     // transition is updated at a later time, and would set the maps forward and back every frame.)
     const cam = this.camera;

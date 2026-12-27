@@ -115,8 +115,11 @@ async function matchesName(bytes: Uint8Array, expected: string, stopped: () => b
   return hash.hex() === expected.toLowerCase();
 }
 
+// Scoped to one background job. The bridge returns a whole Blob even for a half-written song.
+type PartialCopies = Map<string, { index: string; retryAt: number }>;
+
 /** Best complete local copy. A directory error is reported to getAudio, which can still try the stream. */
-export async function readCachedAudio(client: Client, id: number, stopped = () => false): Promise<ArrayBuffer | null> {
+export async function readCachedAudio(client: Client, id: number, stopped = () => false, partial?: PartialCopies): Promise<ArrayBuffer | null> {
   const dir = await songCacheDir(client);
   if (!dir) return null;
   const names = (await betterncm.fs.readDir(dir))
@@ -126,15 +129,24 @@ export async function readCachedAudio(client: Client, id: number, stopped = () =
   for (const name of names) {
     if (stopped()) return null;
     const expected = /-([a-f\d]{32})\.uc$/i.exec(name)?.[1];
-    let size = 0, complete = false;
+    let size = 0, complete = false, index = '';
     try {
       const idx = JSON.parse(await betterncm.fs.readFileText(`${dir}/${name.replace(/\.uc$/i, '')}.idx`));
       if (Number.isSafeInteger(+idx.size) && +idx.size > 0) size = +idx.size;
+      if (partial && size && Array.isArray(idx.zone)) index = size + ':' + idx.zone.join(',');
       complete = size > 0 && Array.isArray(idx.zone) && idx.zone.length === 1 && idx.zone[0] === `0 ${size - 1}`;
     } catch { /* missing or still being written */ }
     if (!complete && !expected) continue;
     if (stopped()) return null;
+    const miss = partial?.get(name);
+    if (!complete && index && miss?.index === index && Date.now() < miss.retryAt) continue;
     const file = await betterncm.fs.readFile(`${dir}/${name}`).catch(() => null);
+    if (stopped()) return null;
+    // Keep polling the small index. Retry the actual bytes occasionally even if the index
+    // is stale, and always when the song moves to the foreground or the index advances.
+    if (!complete && index && file && file.size < size) {
+      partial?.set(name, { index, retryAt: Date.now() + 12_000 });
+    }
     if (!file?.size || (size && file.size !== size)) continue;
     const bytes = new Uint8Array(await file.arrayBuffer());
     const words = bytes.length >>> 2, u32 = new Uint32Array(bytes.buffer, 0, words);
@@ -159,12 +171,14 @@ async function fetchStreamAudio(id: number, signal: AbortSignal): Promise<ArrayB
 /** Give the local copy a head start. While the stream loads, keep checking for NetEase to finish
  * caching the song. Neither a stalled file bridge nor a stalled CDN should block the other source. */
 export async function getAudio(client: Client, id: number, cancelled: () => boolean,
-  waiting?: (seconds: number) => void): Promise<ArrayBuffer> {
+  waiting?: (seconds: number) => void, background?: () => boolean): Promise<ArrayBuffer> {
   const controller = new AbortController();
   const stopped = () => controller.signal.aborted || cancelled();
   const started = Date.now();
   let unreadable = false;
-  const read = () => readCachedAudio(client, id, stopped).catch(e => {
+  const partial: PartialCopies = new Map();
+  const read = () => readCachedAudio(client, id, stopped,
+    background?.() && Date.now() - started < 27_000 ? partial : undefined).catch(e => {
     unreadable = true;
     console.warn('[BetterMV] 无法读取缓存目录', e);
     return null;

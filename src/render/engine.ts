@@ -376,7 +376,6 @@ export class Engine {
     this.look.enabled = false;
     this.composer.addPass(this.look);
     this.resize();
-    window.addEventListener('resize', () => this.resize());
   }
 
   get aspect(): number { return this.width / this.height; }
@@ -506,6 +505,7 @@ export class Engine {
    * (EffectComposer reads it once), so both change together; call resize() after.
    */
   setPixelRatio(pixelRatio: number): void {
+    if (this.renderer.getPixelRatio() === pixelRatio) return;
     this.renderer.setPixelRatio(pixelRatio);
     this.composer.setPixelRatio(pixelRatio);
   }
@@ -513,15 +513,19 @@ export class Engine {
   /** A size to draw at whatever the container's (a recording's: its pixels, at pixel ratio 1); null: the container's. */
   fixedSize: { width: number; height: number } | null = null;
 
+  private lastRatio = 0;
+
   resize(): void {
     const w = this.fixedSize?.width || this.container.clientWidth || window.innerWidth, h = this.fixedSize?.height || this.container.clientHeight || window.innerHeight;
+    const pr = this.renderer.getPixelRatio();
+    if (w === this.width && h === this.height && pr === this.lastRatio) return;
+    this.lastRatio = pr;
     this.width = w; this.height = h;
     this.renderer.setSize(w, h, false);
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     this.composer.setSize(w, h);
     this.grade.uniforms.uAspect.value = w / h;
-    const pr = this.renderer.getPixelRatio();
     (this.grade.uniforms.uResolution.value as THREE.Vector2).set(w * pr, h * pr);
     (this.finish.uniforms.uResolution.value as THREE.Vector2).set(w * pr, h * pr);
     this.finish.uniforms.uPixelRatio.value = pr;

@@ -3,6 +3,7 @@
 // NV12 on the GPU (src/render/nv12.ts), read back without stalling and sent to bettermv-encode.exe, which has Windows'
 // H.264 encoder (the graphics card's when there is one) and AAC write the MP4. src/plugin/video.ts is the way
 // when the program can't be had.
+import { interleavePcm } from '../app/samples.ts';
 import type { MvPlayer } from '../app/player.ts';
 import { Nv12Packer, tick } from '../render/nv12.ts';
 import { Encoder, EncoderUnavailable, type EncodeDone } from './encoder.ts';
@@ -63,20 +64,6 @@ const RUNUP = 60;
 /** The step the scenes are advanced by: a video of fewer frames a second draws the ones between too (the look is made for 60). */
 const STEP = 60;
 
-/** The decoded song's samples from `from` for `seconds` as 16-bit interleaved stereo (silence past its end). */
-function pcmOf(buffer: AudioBuffer, from: number, seconds: number): Int16Array {
-  const start = Math.round(from * AUDIO_RATE), n = Math.round(seconds * AUDIO_RATE);
-  const left = buffer.getChannelData(0), right = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : left;
-  const out = new Int16Array(n * 2);
-  const end = Math.min(n, Math.max(0, left.length - start));
-  const s16 = (v: number) => (v >= 1 ? 32767 : v <= -1 ? -32768 : Math.round(v * 32767));
-  for (let i = 0; i < end; i++) {
-    out[2 * i] = s16(left[start + i]);
-    out[2 * i + 1] = s16(right[start + i]);
-  }
-  return out;
-}
-
 /** The MP4 written at the job's path; what the encoder program says it made. */
 export async function exportNative(job: NativeJob): Promise<EncodeDone> {
   const { player, spec } = job;
@@ -97,7 +84,15 @@ export async function exportNative(job: NativeJob): Promise<EncodeDone> {
       // (Tests may turn the graphics card's encoder off: tools/export-test.ts --hw 0.)
       hardware: job.hardware && (window as unknown as { __betterMvEncoder?: { hardware?: boolean } }).__betterMvEncoder?.hardware !== false,
     }).catch(e => { throw new EncoderUnavailable((e as Error)?.message || String(e)); });
-    await encoder.audio(pcmOf(decoded, from, frames / fps));
+    const left = decoded.getChannelData(0), right = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : left;
+    const pcm = await interleavePcm(left, right, Math.round(from * AUDIO_RATE), Math.round(frames / fps * AUDIO_RATE), {
+      pause: async () => {
+        await tick();
+        if (job.cancelled()) throw new Cancelled();
+      },
+    });
+    if (job.cancelled()) throw new Cancelled();
+    await encoder.audio(pcm);
     if (job.cancelled()) throw new Cancelled();
 
     // (The layer and the armillary badge that goes with it are in every frame, whatever the controls do on the page.)

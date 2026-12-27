@@ -10,6 +10,7 @@ import type { LyricLine } from '../types.ts';
 import type { BeatThisInput } from '../analysis/beatthis.ts';
 import type { AlignResult } from '../lyrics/aligned.ts';
 export { applyAlignment, type AlignResult, type AlignedLine } from '../lyrics/aligned.ts';
+import { packMono, type SampleBudget } from '../app/samples.ts';
 import { execArg } from './exec.ts';
 import wordScript from '../../tools/aligner/align.py?raw';
 import phonetics from '../../tools/aligner/fa.py?raw';
@@ -234,11 +235,11 @@ export const jobLines = (lines: LyricLine[], duration: number) =>
   lines.map((l, i) => ({ start: l.start, next: lines[i + 1]?.start ?? duration, reading: l.reading, words: l.backing || l.typed ? [] : l.words.map(w => w.text) }));
 
 /** The song as the pack hears it: 16 kHz mono, 16-bit. */
+const pcmBudget: SampleBudget = { sliceMs: 1.5, pause: () => new Promise(resolve => setTimeout(resolve, 0)) };
+
 export async function pcm16k(audio: ArrayBuffer): Promise<Int16Array<ArrayBuffer>> {
   const decoded = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(audio.slice(0));
-  const mono = decoded.getChannelData(0), pcm = new Int16Array(mono.length);
-  for (let i = 0; i < mono.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(mono[i] * 32767)));
-  return pcm;
+  return packMono(decoded.getChannelData(0), pcmBudget);
 }
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -354,8 +355,14 @@ export function trackSongBeats(id: number, audio: () => Promise<{ mono: Float32A
     }
     const { mono, rate } = await audio();
     if (opts.cancelled?.()) return null;
-    const pcm = new Int16Array(mono.length);
-    for (let i = 0; i < mono.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(mono[i] * 32767)));
+    const pcm = await packMono(mono, {
+      sliceMs: opts.background ? 1.5 : 4,
+      pause: async () => {
+        await pcmBudget.pause();
+        if (opts.cancelled?.()) throw new Error('Cancelled');
+      },
+    });
+    if (opts.cancelled?.()) return null;
     const pcmPath = `${dir}\\work\\${key}.pcm`, jobPath = `${dir}\\work\\${key}.job.json`;
     const out = `${dir}\\cache\\${key}.json`, progress = `${dir}\\work\\${key}.progress.json`;
     // Upgrading a cached beat-only result must not return that old file while the new job is running.
@@ -384,7 +391,10 @@ export function trackSongBeats(id: number, audio: () => Promise<{ mono: Float32A
     console.warn('[BetterMV] 节拍识别超时');
     return null;
   };
-  const job = beatQueue.then(run, run).catch(e => { console.warn('[BetterMV] 节拍识别出错', e); return null; });
+  const job = beatQueue.then(run, run).catch(e => {
+    if (!opts.cancelled?.()) console.warn('[BetterMV] 节拍识别出错', e);
+    return null;
+  });
   beatQueue = job;
   return job;
 }

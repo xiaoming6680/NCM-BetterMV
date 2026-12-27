@@ -1,6 +1,7 @@
 // Everything a song needs before its MV can play: decoded audio → analysis (time-sliced), lyrics, style, palette,
 // cover texture and pixels. Shared by the plugin and the dev harness.
 import * as THREE from 'three';
+import { mixChannels, packStereo, type SampleBudget } from './samples.ts';
 import { parseNeteaseLyric, type NeteaseLyric } from '../lyrics/parse.ts';
 import { analyzeSteps } from '../analysis/index.ts';
 import { chooseStyle, STYLES, type StyleChoice, type Style, type StyleId } from '../style/style.ts';
@@ -110,16 +111,12 @@ export const WAVE_RATE = 22050;
 const XY_RATE = 44100;
 
 /** The song at `rate`: the mix of its channels, its first two (a mono file gives the same signal twice), its length. */
-async function decode(buffer: ArrayBuffer, rate: number): Promise<{ mono: Float32Array; left: Float32Array; right: Float32Array; duration: number }> {
+async function decode(buffer: ArrayBuffer, rate: number, budget: SampleBudget): Promise<{ mono: Float32Array; left: Float32Array; right: Float32Array; duration: number }> {
   const audio = await new OfflineAudioContext(1, 1, rate).decodeAudioData(buffer);
-  // (The channel count in a local: read off the AudioBuffer inside the loop, it made this ten times slower.)
-  const mono = new Float32Array(audio.length), n = audio.numberOfChannels;
-  for (let c = 0; c < n; c++) {
-    const ch = audio.getChannelData(c);
-    for (let i = 0; i < mono.length; i++) mono[i] += ch[i] / n;
-  }
-  const left = audio.getChannelData(0);
-  return { mono, left, right: audio.numberOfChannels > 1 ? audio.getChannelData(1) : left, duration: audio.duration };
+  const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
+  const mono = await mixChannels(channels, budget);
+  const left = channels[0];
+  return { mono, left, right: channels[1] ?? left, duration: audio.duration };
 }
 
 /** Both channels at `rate` (a mono file gives the same signal twice). */
@@ -129,42 +126,12 @@ async function decodeStereo(buffer: ArrayBuffer, rate: number): Promise<{ left: 
   return { left, right: audio.numberOfChannels > 1 ? audio.getChannelData(1) : left };
 }
 
-/** The louder channel's peak. */
-function peakOf(left: Float32Array, right: Float32Array): number {
-  let peak = 1e-6;
-  for (let i = 0; i < left.length; i++) {
-    const a = Math.abs(left[i]), b = Math.abs(right[i]);
-    if (a > peak) peak = a;
-    if (b > peak) peak = b;
-  }
-  return peak;
-}
-
-/**
- * 16-bit channels scaled together to their peak, every `step`-th pair of samples averaged in (step 1 or 2). (The peak
- * can be found first, in a task of its own: the two passes took 50 ms a song in NetEase's Chromium.)
- */
-function toStereo(left: Float32Array, right: Float32Array, rate: number, step: number, peak = peakOf(left, right)): Stereo {
-  const n = Math.floor(left.length / step), l = new Int16Array(n), r = new Int16Array(n), k = 32767 / peak / step;
-  // Math.round for |x| ≤ 32767 as floor(x + 0.5) by truncating a positive number (Math.round took 0.1 s a song here).
-  const round = (x: number) => ((x + 32768.5) | 0) - 32768;
-  if (step === 1) {
-    for (let i = 0; i < n; i++) { l[i] = round(left[i] * k); r[i] = round(right[i] * k); }
-  } else {
-    for (let i = 0; i < n; i++) {
-      let a = 0, b = 0;
-      for (let j = 0; j < step; j++) { a += left[i * step + j]; b += right[i * step + j]; }
-      l[i] = round(a * k); r[i] = round(b * k);
-    }
-  }
-  return { rate: rate / step, left: l, right: r };
-}
-
 export async function prepareSong(input: SongInput, opts: PrepareOptions): Promise<PreparedSong> {
   const t0 = performance.now();
   const check = () => { if (opts.cancelled?.()) throw new Cancelled(); };
+  const budget = { sliceMs: opts.sliceMs, pause: async () => { await opts.pause(); check(); } };
   opts.onProgress?.('decode', 0);
-  const { mono: samples, left, right, duration } = await decode(input.audio.slice(0), WAVE_RATE);
+  const { mono: samples, left, right, duration } = await decode(input.audio.slice(0), WAVE_RATE, budget);
   check();
   await opts.pause();
   check();
@@ -176,7 +143,7 @@ export async function prepareSong(input: SongInput, opts: PrepareOptions): Promi
     if (opts.beats) {
       opts.onProgress?.('beats', 0);
       beatThis = await opts.beats(async () => {
-        const full = await decode(input.audio.slice(0), 44100);
+        const full = await decode(input.audio.slice(0), 44100, budget);
         check();
         return { mono: full.mono, rate: 44100 };
       }, duration);
@@ -212,14 +179,11 @@ export async function prepareSong(input: SongInput, opts: PrepareOptions): Promi
     const both = await decodeStereo(input.audio.slice(0), XY_RATE);
     check();
     xy = xyMusic(both.left, both.right, XY_RATE).xy;
-    stereo = toStereo(both.left, both.right, XY_RATE, xy ? 1 : XY_RATE / WAVE_RATE);
+    stereo = await packStereo(both.left, both.right, XY_RATE, xy ? 1 : 2, budget);
   } else {
     await opts.pause();
     check();
-    const peak = peakOf(left, right);
-    await opts.pause();
-    check();
-    stereo = toStereo(left, right, WAVE_RATE, 1, peak);
+    stereo = await packStereo(left, right, WAVE_RATE, 1, budget);
   }
   return {
     id: input.id, name: input.name, artists: input.artists, duration, lines, analysis, wiki: input.wiki, choice,

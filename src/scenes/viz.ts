@@ -50,6 +50,7 @@ export class Spectrogram {
   private floor = -70;
   private range = 50;
   private cursor = 0;
+  private lastPrefetch = -Infinity;
 
   constructor(private stereo: Stereo | undefined, duration: number, bands = 96, fMin = 32) {
     this.bands = bands;
@@ -84,12 +85,11 @@ export class Spectrogram {
   /** Level range from a few hundred columns spread over the song: the top is its 99.5th percentile, 50 dB of range. */
   private calibrate(): void {
     if (!this.stereo) return;
-    const n = Math.min(400, this.length), all: number[] = [], col = new Float32Array(this.bands);
+    const n = Math.min(400, this.length), all = new Float32Array(n * this.bands);
     for (let k = 0; k < n; k++) {
-      this.raw(Math.floor(((k + 0.5) / n) * this.length), col);
-      for (let b = 0; b < this.bands; b++) all.push(col[b]);
+      this.raw(Math.floor(((k + 0.5) / n) * this.length), all.subarray(k * this.bands, (k + 1) * this.bands));
     }
-    all.sort((a, b) => a - b);
+    all.sort();
     const top = all[Math.floor(all.length * 0.995)] ?? 0;
     this.floor = top - this.range;
   }
@@ -141,21 +141,23 @@ export class Spectrogram {
   /** Whether column c is already worked out. */
   ready(c: number): boolean { return c < 0 || c >= this.length || this.have[c] === 1; }
 
-  /**
-   * Works out columns ahead of the play for up to `ms` (keepUp: the time between frames goes into the columns a plate
-   * will want next, so cutting to it doesn't stall): from t onwards, then on through the song.
-   */
+  /** Shared by many plates. Spend one budget per time, only on the window they can sample:
+   * kaleido reads up to 512 past columns, relief up to 11 future seconds. Seeks need both sides. */
   prefetch(t: number, ms: number): void {
-    if (!this.stereo) return;
-    const until = performance.now() + ms;
-    let c = Math.max(0, Math.floor(t * COLS));
-    if (this.cursor < c || this.cursor > c + 60 * COLS) this.cursor = c;
-    while (this.cursor < this.length) {
-      if (!this.have[this.cursor]) {
-        this.column(this.cursor);
-        if ((this.cursor & 7) === 0 && performance.now() > until) return;
-      }
-      this.cursor++;
+    if (!this.stereo || this.lastPrefetch === t) return;
+    const c = Math.max(0, Math.floor(t * COLS));
+    const start = Math.max(0, c - 9 * COLS), end = Math.min(this.length, c + 14 * COLS);
+    if (t < this.lastPrefetch || t - this.lastPrefetch > 1) this.cursor = start;
+    this.lastPrefetch = t;
+    this.cursor = Math.max(this.cursor, start);
+    if (this.cursor >= end) return;
+    const until = performance.now() + Math.min(ms, 0.6);
+    let count = 0;
+    while (this.cursor < end) {
+      const i = this.cursor++;
+      if (this.have[i]) continue;
+      this.column(i);
+      if (++count % 8 === 0 && performance.now() >= until) break;
     }
   }
 }
