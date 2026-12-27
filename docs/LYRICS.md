@@ -53,6 +53,7 @@
 - 霓虹街与散词共用 `chunksOf`。先在停顿、标点及单个中日韩字符与其他词的交界处分开。连续汉字按分词器的词界分组，保留逐字时刻。分词器不可用时按字分组。散词按完整词组的尺寸排版，横竖屏分别计算列数。
 - 默认字体随场景变化。旧版 `lyricFont` 预设仍可读，原先选择的字体会保留至用户切回随场景或导入新字体。插件保留得意黑、文楷及旧预设使用的站酷庆科黄油体、马善政和站酷快乐体。后三款由 Google Fonts 的 [ZCOOL QingKe HuangYou](https://github.com/google/fonts/tree/main/ofl/zcoolqingkehuangyou)、[Ma Shan Zheng](https://github.com/google/fonts/tree/main/ofl/mashanzheng)、[ZCOOL KuaiLe](https://github.com/google/fonts/tree/main/ofl/zcoolkuaile) 原始 TTF 转为 WOFF2。授权与署名见 `public/fonts/OFL.txt`。
 - `src/plugin/lyricFonts.ts` 接受单个 TTF、OTF、WOFF 或 WOFF2 文件，限制 32 MiB。先让客户端的 FontFace 解码，再将文件写到 BetterNCM 数据目录下的 `BetterMV/fonts/<随机 ID>.font`。读回确认大小后才保存 `lyricFont` 的 JSON 字符串（ID、显示名、字节数、启用状态），并清理上一份副本。文件名只用于显示，不拼入路径或 CSS。停用时保留副本。文件丢失或解码失败时回退至场景字体，在设置中提示重新导入。
+- 导入字体用 Canvas 的实际笔画边界排版。横排分开测量中西文，竖排逐格适配，给斜体留出左右边距。只在生成纹理时测量，超过 8192 像素的位图等比缩小，排版、逐字揭示和粒子仍使用原始尺寸。设置预览按词组换行，随亮暗主题变化。
 - 同一首歌更换字体也会重新排版。纹理缓存和播放计划按随机 ID 区分同名文件，缺字由系统字体补齐。界面、图版的段落与计数、特殊点阵保留自己的字形。导出中的播放器保留原字体至导出结束。[OBS 页面](OBS.md)单独从本机服务读取当前字体。
 - `src/lyrics/effects.ts` 标记关键词，`src/scenes/wordEffects.ts` 在通用歌词、立体字块和空间文字上处理暖色、轻度虚化和粒子。散词与普通歌词共用 `src/scenes/wordShader.ts`，按演唱时间在字形上绘制冰晶、闪电、破碎、下坠、水波、心跳、震动、消散、故障。其他专用排版仍保留自己的表现。粒子按歌曲时间计算，连续触发至少相隔 0.55 秒。
 - 逐字时间来源和连续错行的处理见 [ALIGNER.md](ALIGNER.md)。单曲风格和逐字来源存入 `songs`，恢复默认后移除对应项。`LyricTrack.visible` 保留进出场重叠，`current` 只在首字已到时切换单行效果。

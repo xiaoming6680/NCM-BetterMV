@@ -7,6 +7,13 @@ import { readFileSync } from 'node:fs';
 const { chromium } = await import(pathToFileURL(process.env.BMV_PLAYWRIGHT ??
   path.resolve(import.meta.dirname, '../../NCM-BetterDownload/node_modules/playwright-core/index.mjs')).href);
 const result = await build({
+  plugins: [{
+    name: 'font-fixture',
+    transform(code, id) {
+      if (id.endsWith('/src/plugin/ui.ts'))
+        return code + "\nexport { lyricTexture, useCustomFace, setLyricFont, inkPoints } from '../render/text.ts';";
+    },
+  }],
   configFile: false, publicDir: false, logLevel: 'error',
   build: { write: false, target: 'chrome91', lib: {
     entry: path.resolve(import.meta.dirname, '../src/plugin/ui.ts'), formats: ['iife'], name: 'controls',
@@ -41,7 +48,7 @@ try {
     window.mount = () => {
       document.querySelectorAll('.bmv-set').forEach(v => v.dispatchEvent(new Event('bmv-dispose')));
       document.body.replaceChildren();
-      const config = controls.loadConfig();
+      const config = window.config = controls.loadConfig();
       for (const compact of [false, true]) {
         const host = document.createElement('div');
         host.style.cssText = 'padding:16px;border-radius:16px;height:650px;overflow:auto;' +
@@ -103,6 +110,62 @@ try {
   assert.equal(await sample.isVisible(), false);
   await open('Latin Only.ttf', readFileSync('public/fonts/BodoniModa-o40-500.ttf'));
   await sample.waitFor();
+  // Make a deliberately oversized face in memory. Keep the bundled file intact.
+  const large = readFileSync('public/fonts/Archivo-w620-900.ttf');
+  const head = large.indexOf('head', 12);
+  assert.ok(head >= 12 && head < 12 + large.readUInt16BE(4) * 16);
+  const units = large.readUInt32BE(head + 8) + 18;
+  large.writeUInt16BE(Math.round(large.readUInt16BE(units) / 3), units);
+  const check = async (file, bytes) => {
+    await open(file, bytes);
+    await sample.waitFor();
+    assert.equal(JSON.parse(await saved()).name, file);
+    const report = await page.evaluate(() => {
+      const { useCustomFace, setLyricFont, lyricTexture, inkPoints } = controls;
+      useCustomFace(config.lyricFont.face);
+      setLyricFont('custom');
+      const fits = (text, vertical) => {
+        const tex = lyricTexture(text, 'bold', 96, 'none', vertical);
+        const { width: w, height: h } = tex.texture.image;
+        const data = tex.texture.image.getContext('2d').getImageData(0, 0, w, h).data;
+        const cells = vertical ? Array.from(text).length : 1;
+        const counts = new Array(cells).fill(0);
+        const step = vertical ? 96 * 1.16 : 96 * 1.24;
+        let outside = 0;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          if (data[(y * w + x) * 4 + 3] < 100) continue;
+          const row = Math.floor((y - tex.pad) / step);
+          if (row < 0 || row >= cells || Math.abs(y - tex.pad - (row + 0.5) * step) > 54 ||
+              x < tex.pad - 1 || x > w - tex.pad) outside++;
+          else counts[row]++;
+        }
+        return outside === 0 && counts.every(n => n > 25) && inkPoints(tex.texture)?.length > 10 &&
+          tex === lyricTexture(text, 'bold', 96, 'none', vertical);
+      };
+      const panels = [...document.querySelectorAll('.bmv-font')].map(box => {
+        const preview = box.querySelector('.bmv-font-sample');
+        const toggle = box.querySelector('button').getBoundingClientRect();
+        const title = box.querySelector('.bmv-row-label').getBoundingClientRect();
+        return preview.offsetHeight > 0 && preview.offsetHeight <= 144 && preview.scrollWidth <= preview.clientWidth + 1 &&
+          toggle.left >= title.right && toggle.right <= box.getBoundingClientRect().right;
+      });
+      const long = lyricTexture('W'.repeat(140), 'bold', 120, 'none');
+      const longColumn = lyricTexture('海'.repeat(85), 'bold', 120, 'none', true);
+      return { panels, mixed: fits('星Wg海', false), column: fits('Wg星海', true), single: fits('W', false),
+        bounded: long.texture.image.width <= 8192 && longColumn.texture.image.height <= 8192 &&
+          long.advance > 0 && inkPoints(long.texture)?.length > 10 && inkPoints(longColumn.texture)?.length > 10 };
+    });
+    console.log(file.slice(-15), report);
+    return report;
+  };
+  const expected = { panels: [true, true], mixed: true, column: true, single: true, bounded: true };
+  assert.deepEqual(await check('W'.repeat(180) + '极端字体.ttf', large), expected);
+  await page.evaluate(() => { document.querySelector('.is-compact').parentElement.style.width = '250px'; });
+  assert.deepEqual(await check('书法.woff2', one), expected);
+  assert.deepEqual(await check('斜体.ttf', readFileSync('public/fonts/CormorantGaramond-Italic-600.ttf')), expected);
+  const tiny = Buffer.from(large);
+  tiny.writeUInt16BE(large.readUInt16BE(units) * 9, units);
+  assert.deepEqual(await check('小字.ttf', tiny), expected);
   assert.deepEqual(errors, []);
   console.log('OK: legacy settings, two views, import, failed decode/write, same-name replacement, disable, restore, missing copy, TTF');
 } finally { await browser.close(); }

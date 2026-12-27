@@ -162,6 +162,34 @@ export type Halo = 'dark' | 'none' | string;
 /** Cell height of vertical text, in ems (one character per cell, top to bottom). */
 export const VERTICAL_STEP = 1.16;
 
+/** Imported fonts can draw far outside the advertised advance and baseline. Keep the
+ * original pen position when it fits. The same bounds serve the preview and the MV. */
+export function fitLyricInk(ctx: CanvasRenderingContext2D, text: string, px: number, maxWidth: number, baseline: number) {
+  const m = ctx.measureText(text);
+  const left = Math.max(0, m.actualBoundingBoxLeft);
+  const right = Math.max(m.width, m.actualBoundingBoxRight);
+  const width = left + right;
+  const half = px * 0.53; // leave a gap even in the 1.12 em translation columns
+  const ascent = m.actualBoundingBoxAscent, descent = m.actualBoundingBoxDescent;
+  const height = ascent + descent;
+  // A tiny, displaced alphabet may use only a fraction of its em. Don't enlarge punctuation.
+  let target = 1, origin = baseline;
+  if (height > 0 && height < px * 0.44 && (hasCjk(text) || /[A-Za-z0-9]/.test(text))) {
+    // A normal lowercase x-height can also be small. Measure the alphabet together
+    // so that a short letter keeps its proportions next to a capital or a descender.
+    const ref = ctx.measureText(hasCjk(text) ? '星海' : 'Hg');
+    const refHeight = ref.actualBoundingBoxAscent + ref.actualBoundingBoxDescent;
+    if (refHeight > 0 && refHeight < px * 0.52) {
+      target = Math.min(3, px * 0.82 / refHeight);
+      origin = (ref.actualBoundingBoxAscent - ref.actualBoundingBoxDescent) * target / 2;
+    }
+  }
+  const scale = Math.min(target, maxWidth / Math.max(1, width), 2 * half / Math.max(1, height));
+  const y = scale === target ? Math.max(ascent * scale - half, Math.min(origin, half - descent * scale))
+    : (ascent - descent) * scale / 2;
+  return { text, advance: width * scale, x: left * scale, y, scale };
+}
+
 /**
  * A texture of `text` at `px` pixels per em with a soft halo baked in (see Halo). `vertical` stacks the characters
  * top to bottom, one per VERTICAL_STEP cell (for CJK set in columns).
@@ -174,7 +202,7 @@ export function textTexture(text: string, face: Face, px = 160, halo: Halo = 'da
   // The condensed voice is set in capitals wherever it is used (CJK is unchanged by it).
   if (face === 'condensed' || face === 'condensedBlack') text = text.toUpperCase();
   if (preset === 'custom' && !customFace) preset = 'scene';
-  const key = (preset === 'custom' ? customFace!.family : preset) + '|' + face + '|' + px + '|' + halo + '|' + (vertical ? 'v|' : '') + text;
+  const key = (preset === 'custom' ? customFace!.family : preset) + '|' + face + '|' + px + '|' + halo + '|' + (vertical ? 'v|' : 'h|') + text;
   const hit = cache.get(key);
   if (hit) return hit;
   const cjk = hasCjk(text);
@@ -198,10 +226,23 @@ export function textTexture(text: string, face: Face, px = 160, halo: Halo = 'da
   ctx.font = font;
   const pad = Math.ceil(px * 0.3);
   const chars = Array.from(text);
-  const advance = vertical ? px : runs.length ? runs.reduce((a, r) => a + r.w, 0) : ctx.measureText(text).width;
+  // Measure once on a texture miss. Each vertical cell has its own bounds, including
+  // any missing glyph rendered by a fallback family. Never read the texture back.
+  let fitted: ReturnType<typeof fitLyricInk>[] | undefined;
+  if (preset === 'custom') {
+    // A very tall Latin-only face shouldn't shrink the CJK glyphs supplied by the OS.
+    const pieces = vertical ? chars : cjk ? text.split(/([\p{Script=Latin}0-9][\p{Script=Latin}\p{M}0-9]*)/u).filter(Boolean) : [text];
+    fitted = pieces.map(s => fitLyricInk(ctx, s, px, vertical ? px : px * 1.2 * Array.from(s).length,
+      px * (vertical || hasCjk(s) ? 0.36 : 0.34)));
+  }
+  const advance = vertical ? px : fitted ? fitted.reduce((a, r) => a + r.advance, 0)
+    : runs.length ? runs.reduce((a, r) => a + r.w, 0) : ctx.measureText(text).width;
   const w = Math.ceil(advance) + pad * 2;
   const h = (vertical ? Math.ceil(px * VERTICAL_STEP * chars.length) : Math.ceil(px * 1.24)) + pad * 2;
-  canvas.width = w; canvas.height = h;
+  // A long unbroken line can exceed the GPU texture limit. Keep the logical
+  // measurements for layout, reveals and particles, reducing only the bitmap.
+  const raster = Math.min(1, 8192 / Math.max(w, h));
+  canvas.width = Math.ceil(w * raster); canvas.height = Math.ceil(h * raster);
   const baseline = pad + px * (cjk ? 0.98 : 0.96);
   // The strokes, on this canvas or (inkPoints) on a smaller one scaled by k: a shadow's blur isn't scaled with the
   // drawing, so it is given scaled.
@@ -212,6 +253,21 @@ export function textTexture(text: string, face: Face, px = 160, halo: Halo = 'da
     ctx.textAlign = vertical ? 'center' : 'start';
     // Vertical: each character centred in its cell (a glyph's middle sits about 0.36 em above its baseline).
     const draw = () => {
+      if (fitted) {
+        ctx.textAlign = 'left';
+        let pen = pad;
+        fitted.forEach(({ text: part, advance, x, y, scale }, i) => {
+          const cx = vertical ? (w - advance) / 2 : pen;
+          const cy = pad + px * (vertical ? VERTICAL_STEP * (i + 0.5) : 0.62);
+          ctx.save();
+          ctx.translate(cx + x, cy + y);
+          ctx.scale(scale, scale);
+          ctx.fillText(part, 0, 0);
+          ctx.restore();
+          pen += advance;
+        });
+        return;
+      }
       if (runs.length) {
         let x = pad;
         for (const r of runs) { ctx.font = r.font; ctx.fillText(r.s, x, baseline); x += r.w; }
@@ -238,7 +294,8 @@ export function textTexture(text: string, face: Face, px = 160, halo: Halo = 'da
       draw();
     }
   };
-  paint(ctx);
+  if (raster < 1) ctx.scale(canvas.width / w, canvas.height / h);
+  paint(ctx, raster);
   const texture = new THREE.CanvasTexture(canvas);
   strokes.set(texture, { w, h, paint });
   texture.colorSpace = THREE.SRGBColorSpace;

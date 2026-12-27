@@ -18,7 +18,7 @@ import { rendererName, type FrameSample, type PlaybackMeter } from './performanc
 import { ask, Menu, Notice, type AskOptions, type MenuEntry, type NoticeOptions } from './menu.ts';
 import { readSongs, saveSong, timingOf, type SongOptions } from './songOptions.ts';
 import { FONT_ACCEPT, FONT_NAMES, LyricFonts } from './lyricFonts.ts';
-import { PRESETS, customStack, loadFonts } from '../render/text.ts';
+import { PRESETS, customStack, fitLyricInk, loadFonts } from '../render/text.ts';
 
 export interface Config {
   songs: Record<string, SongOptions>;
@@ -1275,6 +1275,32 @@ function gpuInfo(): { webgl2: boolean; name: string } {
   } catch { return (gpu = { webgl2: false, name: '' }); }
 }
 
+// An imported font can have a line box several times larger or smaller than its ink.
+// Separate samples wrap as units. SVG keeps the ink sharp at any DPI and follows the host theme.
+const SAMPLE = '星光与海浪  BetterMV 123';
+function drawFontSample(host: HTMLElement, face: FontFace | null) {
+  if (!face) { host.textContent = SAMPLE; return; }
+  const ctx = document.createElement('canvas').getContext('2d')!;
+  const ns = 'http://www.w3.org/2000/svg';
+  const px = 96;
+  ctx.font = `400 ${px}px ${customStack(face)}`;
+  host.replaceChildren();
+  for (const word of SAMPLE.split(/ +/)) {
+    const fit = fitLyricInk(ctx, word, px, px * 10, px * 0.36);
+    const svg = document.createElementNS(ns, 'svg');
+    const w = Math.ceil(fit.advance) + 8;
+    svg.setAttribute('viewBox', `0 0 ${w} ${px * 1.5}`);
+    svg.setAttribute('width', String(w / 4));
+    const text = document.createElementNS(ns, 'text');
+    text.textContent = word;
+    text.style.font = ctx.font;
+    text.setAttribute('fill', 'currentColor');
+    text.setAttribute('transform', `translate(${4 + fit.x} ${px * 0.75 + fit.y}) scale(${fit.scale})`);
+    svg.append(text);
+    host.append(svg);
+  }
+}
+
 type PageId = 'start' | 'picture' | 'perf' | 'lyrics' | 'scenes' | 'looks' | 'keys' | 'live' | 'update';
 
 /**
@@ -1551,7 +1577,8 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
   const fontRow = row(fontBox, '', fontToggle, ' ');
   const fontTitle = fontRow.querySelector<HTMLElement>('.bmv-row-label')!;
   const fontSub = fontRow.querySelector<HTMLElement>('.bmv-row-sub')!;
-  const sample = el('div', 'bmv-font-sample', '星光与海浪  BetterMV 123');
+  const sample = el('div', 'bmv-font-sample', SAMPLE);
+  let previewFace: FontFace | null = null;
   sample.setAttribute('aria-label', '字体预览');
   const fontNote = el('div', 'bmv-font-note');
   fontNote.setAttribute('role', 'status');
@@ -1572,6 +1599,11 @@ export function settingsView(config: Config, onChange: (c: Config) => void, prev
       : legacy ? '沿用之前的字体' : '支持 TTF、OTF、WOFF 和 WOFF2';
     sample.style.display = custom || legacy ? '' : 'none';
     sample.style.fontFamily = custom ? customStack(face) : legacy ? PRESETS[preset] : '';
+    const nextFace = custom ? face : null;
+    if (previewFace !== nextFace) {
+      drawFontSample(sample, nextFace);
+      previewFace = nextFace;
+    }
     fontNote.textContent = busy ? '正在加载字体…' : error;
   };
   paintFont();

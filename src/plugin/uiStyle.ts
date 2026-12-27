@@ -337,7 +337,8 @@ body.bmv-covers-rnp > #rnp-view{visibility:hidden!important;pointer-events:none!
 
 .bmv-font.is-dropping{outline:2px solid var(--accent)}
 .bmv-font .bmv-row-label{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-.bmv-font-sample{margin:0 14px;border-top:1px solid var(--sep);padding:14px 0;font-size:24px;line-height:1.5;text-align:center;overflow-wrap:anywhere}
+.bmv-font-sample{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;column-gap:6px;margin:0 14px;border-top:1px solid var(--sep);padding:14px 0;font-size:24px;line-height:1.5;text-align:center;overflow-wrap:anywhere}
+.bmv-font-sample svg{max-width:100%;height:auto}
 .bmv-font-note:not(:empty){padding:6px 4px 0;color:var(--t2);font-size:12px}
 .bmv-font button:disabled,.bmv-sec-h .bmv-link:disabled{opacity:.5;cursor:default}
 .bmv-segc{display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:8px;background:var(--track)}
